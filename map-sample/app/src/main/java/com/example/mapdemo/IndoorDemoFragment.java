@@ -95,17 +95,13 @@ public class IndoorDemoFragment extends Fragment
       LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
     View view;
     Intent intent = getActivity().getIntent();
-    if (intent.getBooleanExtra(
-        ActivityIntents.EXTRA_SHOULD_USE_NAVIGATION_FLAVOR_FOR_DEMO, /* defaultValue= */ false)) {
+    boolean useNavFlavor =
+        intent.getBooleanExtra(
+            ActivityIntents.EXTRA_SHOULD_USE_NAVIGATION_FLAVOR_FOR_DEMO, /* defaultValue= */ false);
+    if (useNavFlavor) {
       view = inflater.inflate(R.layout.indoor_demo_fragment_nav_flavor, container, false);
-      SupportNavigationFragment navFragment =
-          (SupportNavigationFragment) getChildFragmentManager().findFragmentById(R.id.map);
-      navFragment.getMapAsync(this);
     } else {
       view = inflater.inflate(R.layout.indoor_demo_fragment_maps_flavor, container, false);
-      SupportMapFragment mapFragment =
-          (SupportMapFragment) getChildFragmentManager().findFragmentById(R.id.map);
-      mapFragment.getMapAsync(this);
     }
 
     enableIndoorCheckBox = (CheckBox) view.findViewById(R.id.enable_indoor_checkbox);
@@ -134,6 +130,16 @@ public class IndoorDemoFragment extends Fragment
         new ArrayAdapter<>(getActivity(), android.R.layout.simple_spinner_item, TEST_LOCATIONS);
     adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
     testLocationsSpinner.setAdapter(adapter);
+
+    if (useNavFlavor) {
+      SupportNavigationFragment navFragment =
+          (SupportNavigationFragment) getChildFragmentManager().findFragmentById(R.id.map);
+      navFragment.getMapAsync(this);
+    } else {
+      SupportMapFragment mapFragment =
+          (SupportMapFragment) getChildFragmentManager().findFragmentById(R.id.map);
+      mapFragment.getMapAsync(this);
+    }
 
     return view;
   }
