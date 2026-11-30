@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="6dp"
+    android:background="@drawable/bg_grounding_source_item"
+    android:clickable="true"
+    android:focusable="true"
+    android:gravity="center_vertical"
+    android:minHeight="48dp"
+    android:orientation="vertical"
+    android:paddingHorizontal="10dp"
+    android:paddingVertical="8dp">
+
+    <TextView
+        android:id="@+id/grounding_source_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:fontFamily="sans-serif"
+        android:maxLines="2"
+        android:textColor="@color/assistant_source_link"
+        android:textSize="14sp"
+        tools:text="Tartine Bakery" />
+
+    <!-- Compliant non-localized Google Maps attribution: Roboto/sans-serif, normal, weight 400,
+         12sp-14sp, single-line/no-wrap, #FFFFFF on #2D2E31 dark surface (13.4:1 contrast). -->
+    <TextView
+        android:id="@+id/grounding_source_attribution"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:fontFamily="sans-serif"
+        android:maxLines="1"
+        android:singleLine="true"
+        android:text="@string/assistant_google_maps_attribution"
+        android:textColor="@color/assistant_google_maps_attribution"
+        android:textFontWeight="400"
+        android:textSize="12sp"
+        android:textStyle="normal"
+        tools:targetApi="p" />
+</LinearLayout>
