@@ -23,6 +23,7 @@ import android.widget.ArrayAdapter
 import android.widget.ListView
 import androidx.appcompat.app.AppCompatActivity
 import com.example.navigationapidemo.EdgeToEdgeUtil.EdgeToEdgeMarginConfig
+import com.example.navigationapidemo.agentic.AgenticNavActivity
 
 /** Main activity that lets the user choose a demo to launch. */
 class MainActivity : AppCompatActivity() {
@@ -52,6 +53,7 @@ class MainActivity : AppCompatActivity() {
         "NavViewActivity" to NavViewActivity::class.java,
         "NavFragmentActivity" to NavFragmentActivity::class.java,
         "SwappingMapAndNavActivity" to SwappingMapAndNavActivity::class.java,
+        "AgenticNavActivity" to AgenticNavActivity::class.java,
       )
   }
 }

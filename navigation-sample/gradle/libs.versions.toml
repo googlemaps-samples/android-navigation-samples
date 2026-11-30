@@ -4,20 +4,26 @@ androidxLifecycle = "2.10.0"
 appcompat = "1.8.0"
 cardview = "1.0.0"
 constraintlayout = "2.2.2"
+coroutines = "1.10.2"
 cronetFallback = "143.7445.0"
 customview = "1.2.0"
 datatransport = "4.1.1"
 desugarJdkLibs = "2.1.5"
 glide = "5.0.9"
+googleGenai = "2.6.0"
 guava = "33.5.0-android"
 jodaTime = "2.15.0"
+junit = "4.13.2"
 kotlin = "2.3.0"
+kotlinxSerializationJson = "1.9.0"
+ktor = "3.4.0"
 leakcanary = "2.14"
 legacySupportV4 = "1.0.0"
+logback = "1.5.18"
 mapsUtils = "6.1.0"
 material = "1.14.0"
 mediarouter = "1.8.1"
-navSdk = "8.0.0"
+navSdk = "8.2.0"
 places = "6.0.2"
 preference = "1.2.1"
 recyclerview = "1.4.0"
@@ -35,6 +41,7 @@ androidx-customview = { group = "androidx.customview", name = "customview", vers
 androidx-legacy-support-v4 = { group = "androidx.legacy", name = "legacy-support-v4", version.ref = "legacySupportV4" }
 androidx-lifecycle-common-java8 = { group = "androidx.lifecycle", name = "lifecycle-common-java8", version.ref = "androidxLifecycle" }
 androidx-lifecycle-process = { group = "androidx.lifecycle", name = "lifecycle-process", version.ref = "androidxLifecycle" }
+androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "androidxLifecycle" }
 androidx-mediarouter = { group = "androidx.mediarouter", name = "mediarouter", version.ref = "mediarouter" }
 androidx-preference = { group = "androidx.preference", name = "preference", version.ref = "preference" }
 androidx-recyclerview = { group = "androidx.recyclerview", name = "recyclerview", version.ref = "recyclerview" }
@@ -48,16 +55,30 @@ datatransport-backend-cct = { group = "com.google.android.datatransport", name =
 datatransport-runtime = { group = "com.google.android.datatransport", name = "transport-runtime", version.ref = "datatransport" }
 desugar-jdk-libs = { group = "com.android.tools", name = "desugar_jdk_libs_nio", version.ref = "desugarJdkLibs" }
 glide = { group = "com.github.bumptech.glide", name = "glide", version.ref = "glide" }
+google-genai = { group = "com.google.genai", name = "google-genai", version.ref = "googleGenai" }
 google-maps-navigation = { group = "com.google.android.libraries.navigation", name = "navigation", version.ref = "navSdk" }
 google-maps-utils = { group = "com.google.maps.android", name = "android-maps-utils", version.ref = "mapsUtils" }
 google-material = { group = "com.google.android.material", name = "material", version.ref = "material" }
 google-places = { group = "com.google.android.libraries.places", name = "places", version.ref = "places" }
 guava = { group = "com.google.guava", name = "guava", version.ref = "guava" }
 joda-time = { group = "joda-time", name = "joda-time", version.ref = "jodaTime" }
+junit = { group = "junit", name = "junit", version.ref = "junit" }
 kotlin-stdlib = { group = "org.jetbrains.kotlin", name = "kotlin-stdlib", version.ref = "kotlin" }
+kotlin-test-junit = { group = "org.jetbrains.kotlin", name = "kotlin-test-junit", version.ref = "kotlin" }
+kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
+kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
+ktor-serialization-kotlinx-json = { group = "io.ktor", name = "ktor-serialization-kotlinx-json", version.ref = "ktor" }
+ktor-server-content-negotiation = { group = "io.ktor", name = "ktor-server-content-negotiation", version.ref = "ktor" }
+ktor-server-core = { group = "io.ktor", name = "ktor-server-core", version.ref = "ktor" }
+ktor-server-netty = { group = "io.ktor", name = "ktor-server-netty", version.ref = "ktor" }
+ktor-server-test-host = { group = "io.ktor", name = "ktor-server-test-host", version.ref = "ktor" }
 leakcanary = { group = "com.squareup.leakcanary", name = "leakcanary-android", version.ref = "leakcanary" }
+logback-classic = { group = "ch.qos.logback", name = "logback-classic", version.ref = "logback" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 maps-secrets = { id = "com.google.android.libraries.mapsplatform.secrets-gradle-plugin", version.ref = "secretsPlugin" }

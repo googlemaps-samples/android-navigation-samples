@@ -43,4 +43,34 @@
     <string name="trip_progress_bar_prompt">Trip progress\nbar</string>
     <string name="switch_customizations_ui_prompt">Switch Customizations UI On/Off</string>
     <string name="stop_trip_and_show_mapfragment_prompt">Stop trip and show MapFragment</string>
+
+    <!-- Agentic Navigation Copilot -->
+    <string name="assistant_start_demo_route">Start Demo Route</string>
+    <string name="assistant_server_checking">Checking assistant server…</string>
+    <string name="assistant_server_online_fmt">Server online (%1$s)</string>
+    <string name="assistant_server_missing_key">Server online — GEMINI_API_KEY missing</string>
+    <string name="assistant_server_offline_hint">Server offline — run ./gradlew :server:run</string>
+    <string name="assistant_mic_permission_required">Microphone permission is required for voice commands.</string>
+    <string name="assistant_speech_error">Could not hear that. Please tap and try again.</string>
+    <string name="assistant_navigator_not_ready">Navigator is still initializing. Please try again.</string>
+    <string name="assistant_arrived_toast">Arrived at simulated destination.</string>
+    <string name="assistant_demo_origin_marker">Demo Start (Mountain View)</string>
+    <string name="assistant_cd_idle">Ask navigation assistant</string>
+    <string name="assistant_cd_listening">Listening. Tap to stop.</string>
+    <string name="assistant_cd_thinking">Assistant is thinking</string>
+    <string name="assistant_cd_speaking">Assistant is speaking. Tap to interrupt.</string>
+    <string name="assistant_google_maps_attribution" translatable="false">Google Maps</string>
+    <string name="assistant_maps_grounding_disclosure">AI-generated answers may include information from Google Maps. View sources below.</string>
+    <string name="assistant_card_title">Assistant</string>
+    <string name="assistant_transcript_button_fmt">Transcript (%1$d)</string>
+    <string name="assistant_transcript_title">Session Transcript</string>
+    <string name="assistant_transcript_close">Close</string>
+    <string name="assistant_transcript_empty">No assistant replies in this session yet.</string>
+    <string name="assistant_transcript_you_fmt">You: %1$s</string>
+    <string name="assistant_dismiss_card_cd">Dismiss assistant reply</string>
+    <string name="assistant_sources_collapsed_fmt">Sources (%1$d) ▾</string>
+    <string name="assistant_sources_expanded_fmt">Sources (%1$d) ▴</string>
+    <string name="assistant_source_row_cd_fmt">%1$s, Google Maps</string>
+    <string name="assistant_open_source_error">Unable to open source link.</string>
+    <string name="assistant_partner_actions_fmt">Actions: %1$s</string>
 </resources>

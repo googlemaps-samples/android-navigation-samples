@@ -24,4 +24,11 @@
         <item name="colorAccent">@color/colorAccent</item>
     </style>
 
+    <!-- Material Components theme used by AgenticNavActivity for the voice assistant FAB. -->
+    <style name="AgenticNavTheme" parent="Theme.MaterialComponents.DayNight.DarkActionBar">
+        <item name="colorPrimary">@color/colorPrimary</item>
+        <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
+        <item name="colorAccent">@color/colorAccent</item>
+    </style>
+
 </resources>
