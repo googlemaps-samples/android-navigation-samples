@@ -14,10 +14,12 @@
  * limitations under the License.
  */
 
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.maps.secrets)
 }
 
@@ -36,6 +38,26 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"
+
+        val agentProps = Properties()
+        listOf(
+            rootProject.file("local.defaults.properties"),
+            rootProject.file("local.properties"),
+            rootProject.file("secrets.properties"),
+        ).forEach { propFile ->
+            if (propFile.isFile) {
+                propFile.inputStream().use { agentProps.load(it) }
+            }
+        }
+        fun escapeForBuildConfig(value: String): String =
+            value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+        val agentServerUrl =
+            agentProps.getProperty("AGENT_SERVER_URL")?.trim().orEmpty()
+                .ifEmpty { "http://10.0.2.2:8080" }
+        val agentServerSecret = agentProps.getProperty("AGENT_SERVER_SECRET")?.trim().orEmpty()
+        buildConfigField("String", "AGENT_SERVER_URL", "\"${escapeForBuildConfig(agentServerUrl)}\"")
+        buildConfigField("String", "AGENT_SERVER_SECRET", "\"${escapeForBuildConfig(agentServerSecret)}\"")
     }
 
     androidResources {
@@ -95,6 +117,7 @@ dependencies {
     implementation(libs.androidx.legacy.support.v4)
     implementation(libs.androidx.lifecycle.common.java8)
     implementation(libs.androidx.lifecycle.process)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.mediarouter)
     implementation(libs.androidx.preference)
     implementation(libs.androidx.recyclerview)
@@ -121,9 +144,14 @@ dependencies {
     }
 
     implementation(libs.kotlin.stdlib)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.guava)
 
     coreLibraryDesugaring(libs.desugar.jdk.libs)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
 }
 
 secrets {
@@ -133,6 +161,9 @@ secrets {
     //        MAPS_API_KEY=YOUR_API_KEY
     propertiesFileName = "secrets.properties"
     defaultPropertiesFileName = "local.defaults.properties"
+    // Handled explicitly in defaultConfig above so empty AGENT_SERVER_SECRET= is valid
+    // and overrides work from either local.properties or secrets.properties.
+    ignoreList.addAll(listOf("AGENT_SERVER_URL", "AGENT_SERVER_SECRET"))
 }
 
 tasks.register("installAndLaunch") {

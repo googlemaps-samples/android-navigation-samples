@@ -37,4 +37,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "navigation-sample"
 
-include(":app")
+include(":app", ":server")
