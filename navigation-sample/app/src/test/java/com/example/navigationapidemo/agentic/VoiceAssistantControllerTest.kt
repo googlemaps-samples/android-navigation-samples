@@ -1,0 +1,355 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.example.navigationapidemo.agentic
+
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import com.example.navigationapidemo.agentic.VoiceAssistantController.State
+import com.google.android.libraries.navigation.AudioGuidanceSettings
+import com.google.android.libraries.navigation.AudioGuidanceSettings.GuidanceMode
+import com.google.android.libraries.navigation.AudioGuidanceSettings.VolumeLevel
+import com.google.android.libraries.navigation.Navigator
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class VoiceAssistantControllerTest {
+
+    @Test
+    fun fullVoiceLifecycleMutesOnlyWhileListeningSyncsBaselineAndManagesAudioFocus() {
+        val testScope = TestScope(StandardTestDispatcher())
+        val recognizer = FakeSpeechRecognizerPort()
+        val tts = FakeTextToSpeechPort()
+        val audioFocus = FakeAudioFocusPort()
+        val navPort = FakeNavigatorAudioPort()
+        val states = mutableListOf<State>()
+        val pendingReply = CompletableDeferred<String>()
+
+        val controller =
+            VoiceAssistantController(
+                coroutineScope = testScope,
+                queryHandler = { pendingReply.await() },
+                hasRecordAudioPermission = { true },
+                speechRecognizerFactory = { recognizer },
+                ttsPort = tts,
+                audioFocusPort = audioFocus,
+                postToMainThread = { it() },
+                onStateChanged = states::add,
+                languageTagProvider = { "en-US" },
+            )
+        controller.attachNavigatorPort(navPort)
+
+        // Sync baseline audio mode via setGuidanceAudioMode before listening.
+        controller.syncGuidanceAudioSettings("ALERTS_ONLY", "LOW")
+
+        // Tap -> LISTENING: exclusive audio focus + SILENT guidance.
+        controller.onButtonTapped()
+        assertEquals(State.LISTENING, controller.state)
+        assertEquals(1, audioFocus.exclusiveRequests)
+        assertEquals(GuidanceMode.SILENT, navPort.appliedSettings.last().guidanceMode)
+
+        // Deliver speech transcript -> THINKING: restores synced ALERTS_ONLY/LOW baseline + abandons exclusive focus.
+        recognizer.emitResults("How far is my stop?")
+        assertEquals(State.THINKING, controller.state)
+        assertEquals(1, audioFocus.exclusiveAbandons)
+        assertEquals(GuidanceMode.VOICE_ALERTS_ONLY, navPort.appliedSettings.last().guidanceMode)
+        assertEquals(VolumeLevel.LOW, navPort.appliedSettings.last().volumeLevel)
+
+        // Late STT callback after leaving LISTENING must be ignored.
+        recognizer.emitError(SpeechRecognizer.ERROR_NO_MATCH)
+        assertEquals(State.THINKING, controller.state)
+
+        // Tap during THINKING must be ignored.
+        controller.onButtonTapped()
+        assertEquals(State.THINKING, controller.state)
+
+        // Resolve query -> SPEAKING: duck focus requested + TTS speaks.
+        pendingReply.complete("You are 2 miles away.")
+        testScope.advanceUntilIdle()
+        assertEquals(State.SPEAKING, controller.state)
+        assertEquals(1, audioFocus.duckRequests)
+        assertEquals(listOf("You are 2 miles away."), tts.spokenTexts)
+
+        // Stale utterance ID must be ignored.
+        tts.emitFinished("stale-id")
+        assertEquals(State.SPEAKING, controller.state)
+
+        // Matching utterance ID -> IDLE + abandon duck focus.
+        tts.emitFinished(tts.lastUtteranceId!!)
+        assertEquals(State.IDLE, controller.state)
+        assertEquals(1, audioFocus.duckAbandons)
+        assertEquals(
+            listOf(State.LISTENING, State.THINKING, State.SPEAKING, State.IDLE),
+            states,
+        )
+    }
+
+    @Test
+    fun guidancePlaybackYieldsHoldsStopsAndReplaysAnswerAndBargeInInterrupts() {
+        val testScope = TestScope(StandardTestDispatcher())
+        val recognizer = FakeSpeechRecognizerPort()
+        val tts = FakeTextToSpeechPort()
+        val audioFocus = FakeAudioFocusPort()
+        val navPort = FakeNavigatorAudioPort()
+
+        val controller =
+            VoiceAssistantController(
+                coroutineScope = testScope,
+                queryHandler = { "Turn left at the gate." },
+                hasRecordAudioPermission = { true },
+                speechRecognizerFactory = { recognizer },
+                ttsPort = tts,
+                audioFocusPort = audioFocus,
+                postToMainThread = { it() },
+                languageTagProvider = { "en-US" },
+            )
+        controller.attachNavigatorPort(navPort)
+
+        // Guidance is playing when answer arrives -> hold TTS until guidance stops.
+        navPort.emitGuidancePlaying(true)
+        controller.ask("Where is the gate?")
+        testScope.advanceUntilIdle()
+        assertEquals(State.SPEAKING, controller.state)
+        assertTrue("TTS must wait while guidance is playing", tts.spokenTexts.isEmpty())
+
+        // Guidance finishes -> held answer speaks now!
+        navPort.emitGuidancePlaying(false)
+        assertEquals(listOf("Turn left at the gate."), tts.spokenTexts)
+
+        // Guidance starts again mid-speech -> stop TTS, keep pendingAnswer, replay when false!
+        navPort.emitGuidancePlaying(true)
+        assertEquals(1, tts.stopCalls)
+        assertEquals(State.SPEAKING, controller.state)
+        navPort.emitGuidancePlaying(false)
+        assertEquals(2, tts.spokenTexts.size)
+
+        // Barge-in tap during SPEAKING stops TTS, clears pendingAnswer, and enters LISTENING.
+        controller.onButtonTapped()
+        assertEquals(State.LISTENING, controller.state)
+        assertEquals(2, tts.stopCalls)
+
+        // Guidance toggling after barge-in must NOT replay the interrupted answer.
+        navPort.emitGuidancePlaying(true)
+        navPort.emitGuidancePlaying(false)
+        assertEquals(2, tts.spokenTexts.size)
+
+        // Tap during LISTENING stops listening and returns to IDLE.
+        controller.onButtonTapped()
+        assertEquals(State.IDLE, controller.state)
+        assertTrue(recognizer.cancelCalls >= 1)
+    }
+
+    @Test
+    fun ttsFailureResetsToIdlePermissionCheckAndOnDestroyCleanup() {
+        val testScope = TestScope(StandardTestDispatcher())
+        val recognizer = FakeSpeechRecognizerPort()
+        val tts = FakeTextToSpeechPort(speakResult = TextToSpeech.ERROR)
+        val audioFocus = FakeAudioFocusPort()
+        val navPort = FakeNavigatorAudioPort()
+        var permissionRequested = 0
+        var permissionGranted = false
+
+        val controller =
+            VoiceAssistantController(
+                coroutineScope = testScope,
+                queryHandler = { "Gate code is 1234." },
+                hasRecordAudioPermission = { permissionGranted },
+                speechRecognizerFactory = { recognizer },
+                ttsPort = tts,
+                audioFocusPort = audioFocus,
+                postToMainThread = { it() },
+                onRequestRecordAudioPermission = { permissionRequested++ },
+                languageTagProvider = { "en-US" },
+            )
+        controller.attachNavigatorPort(navPort)
+
+        // Without RECORD_AUDIO permission, tap requests permission and stays IDLE.
+        controller.onButtonTapped()
+        assertEquals(1, permissionRequested)
+        assertEquals(State.IDLE, controller.state)
+
+        // When tts.speak() returns ERROR, controller must abandon duck focus and reset to IDLE.
+        controller.ask("Gate code?")
+        testScope.advanceUntilIdle()
+        assertEquals(State.IDLE, controller.state)
+        assertEquals(1, audioFocus.duckRequests)
+        assertEquals(1, audioFocus.duckAbandons)
+
+        // Start listening, then trigger ON_DESTROY -> cleans up recognizer, TTS, listener, and restores guidance.
+        permissionGranted = true
+        controller.onButtonTapped()
+        assertEquals(State.LISTENING, controller.state)
+
+        val dummyOwner =
+            object : LifecycleOwner {
+                override val lifecycle: Lifecycle
+                    get() = error("unused in direct onDestroy call")
+            }
+        controller.onDestroy(dummyOwner)
+
+        assertEquals(State.IDLE, controller.state)
+        assertTrue(recognizer.destroyed)
+        assertTrue(tts.shutdownCalled)
+        assertEquals(1, navPort.removedListeners)
+        assertEquals(GuidanceMode.VOICE_ALERTS_AND_GUIDANCE, navPort.appliedSettings.last().guidanceMode)
+        assertEquals(1, audioFocus.exclusiveAbandons)
+    }
+
+    @Test
+    fun nullNavigatorSpeaksImmediatelyWithoutWaiting() {
+        val testScope = TestScope(StandardTestDispatcher())
+        val tts = FakeTextToSpeechPort()
+        val controller =
+            VoiceAssistantController(
+                coroutineScope = testScope,
+                queryHandler = { "Hello driver." },
+                hasRecordAudioPermission = { true },
+                speechRecognizerFactory = { FakeSpeechRecognizerPort() },
+                ttsPort = tts,
+                audioFocusPort = FakeAudioFocusPort(),
+                postToMainThread = { it() },
+                languageTagProvider = { "en-US" },
+            )
+
+        controller.ask("Hi")
+        testScope.advanceUntilIdle()
+
+        assertEquals(State.SPEAKING, controller.state)
+        assertEquals(listOf("Hello driver."), tts.spokenTexts)
+        assertFalse(tts.shutdownCalled)
+    }
+
+    private class FakeSpeechRecognizerPort : SpeechRecognizerPort {
+        private var callbacks: SpeechRecognitionCallbacks? = null
+        var cancelCalls = 0
+        var destroyed = false
+
+        override fun setCallbacks(callbacks: SpeechRecognitionCallbacks) {
+            this.callbacks = callbacks
+        }
+
+        override fun startListening(languageTag: String) = Unit
+
+        override fun cancel() {
+            cancelCalls++
+        }
+
+        override fun destroy() {
+            destroyed = true
+        }
+
+        fun emitResults(transcript: String) {
+            callbacks?.onTranscript(transcript)
+        }
+
+        fun emitError(error: Int) {
+            callbacks?.onError(error)
+        }
+    }
+
+    private class FakeTextToSpeechPort(
+        private val speakResult: Int = TextToSpeech.SUCCESS,
+    ) : TextToSpeechPort {
+        private var onFinished: ((String?) -> Unit)? = null
+        val spokenTexts = mutableListOf<String>()
+        var lastUtteranceId: String? = null
+        var stopCalls = 0
+        var shutdownCalled = false
+
+        override fun setOnUtteranceFinished(listener: (utteranceId: String?) -> Unit) {
+            onFinished = listener
+        }
+
+        override fun speak(text: String, utteranceId: String): Int {
+            spokenTexts.add(text)
+            lastUtteranceId = utteranceId
+            return speakResult
+        }
+
+        override fun stop() {
+            stopCalls++
+        }
+
+        override fun shutdown() {
+            shutdownCalled = true
+        }
+
+        fun emitFinished(utteranceId: String) {
+            onFinished?.invoke(utteranceId)
+        }
+    }
+
+    private class FakeAudioFocusPort : AudioFocusPort {
+        var exclusiveRequests = 0
+        var exclusiveAbandons = 0
+        var duckRequests = 0
+        var duckAbandons = 0
+
+        override fun requestExclusiveFocus(): Boolean {
+            exclusiveRequests++
+            return true
+        }
+
+        override fun abandonExclusiveFocus() {
+            exclusiveAbandons++
+        }
+
+        override fun requestDuckFocus(): Boolean {
+            duckRequests++
+            return true
+        }
+
+        override fun abandonDuckFocus() {
+            duckAbandons++
+        }
+    }
+
+    private class FakeNavigatorAudioPort : NavigatorAudioPort {
+        override val identityToken: Any = Any()
+        val appliedSettings = mutableListOf<AudioGuidanceSettings>()
+        var removedListeners = 0
+        private var playbackListener: Navigator.AudioGuidancePlaybackListener? = null
+
+        override fun setAudioGuidanceSettings(settings: AudioGuidanceSettings) {
+            appliedSettings.add(settings)
+        }
+
+        override fun addAudioGuidancePlaybackListener(listener: Navigator.AudioGuidancePlaybackListener) {
+            playbackListener = listener
+        }
+
+        override fun removeAudioGuidancePlaybackListener(listener: Navigator.AudioGuidancePlaybackListener) {
+            if (playbackListener === listener) {
+                playbackListener = null
+                removedListeners++
+            }
+        }
+
+        fun emitGuidancePlaying(isPlaying: Boolean) {
+            playbackListener?.onAudioGuidancePlaybackChanged(isPlaying)
+        }
+    }
+}
