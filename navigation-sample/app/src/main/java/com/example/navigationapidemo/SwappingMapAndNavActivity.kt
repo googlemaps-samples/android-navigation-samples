@@ -26,13 +26,14 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentTransaction
 import com.example.navigationapidemo.EdgeToEdgeUtil.EdgeToEdgeMarginConfig
+import com.example.navigationapidemo.layoutdelegate.LayoutDelegateApplier
 import com.google.android.gms.maps.SupportMapFragment
 import com.google.android.libraries.navigation.NavigationApi
 import com.google.android.libraries.navigation.NavigationApi.NavigatorListener
+import com.google.android.libraries.navigation.NavigationFragment
 import com.google.android.libraries.navigation.Navigator
 import com.google.android.libraries.navigation.Navigator.RouteStatus
 import com.google.android.libraries.navigation.SimulationOptions
-import com.google.android.libraries.navigation.SupportNavigationFragment
 import com.google.android.libraries.navigation.Waypoint
 import com.google.android.libraries.navigation.Waypoint.UnsupportedPlaceIdException
 import com.google.android.libraries.places.api.model.Place
@@ -46,17 +47,17 @@ import java.lang.ref.WeakReference
  * Customers of the v1 Navigation SDK historically have integrated the Google Play Services Maps
  * client into their builds side-by-side with the Navigation SDK. In that usage pattern, the
  * adopting app would show a SupportMapFragment while the driver is out-of-navigation, and switch
- * over to a SupportNavigationFragment once the driver has selected a destination. At the end of the
- * trip, or upon user cancellation, the customer would return to showing a SupportMapFragment.
+ * over to a NavigationFragment once the driver has selected a destination. At the end of the trip,
+ * or upon user cancellation, the customer would return to showing a SupportMapFragment.
  *
  * This activity mimics that behavior to support any customers who want to temporarily continue this
  * usage pattern. We recommend that v1 customers eventually transition to exclusively using a
- * NavigationView or SupportNavigationFragment, since these classes support the GoogleMap interface.
+ * NavigationView or NavigationFragment, since these classes support the GoogleMap interface.
  */
 class SwappingMapAndNavActivity : AppCompatActivity() {
   private var navigator: Navigator? = null
   private lateinit var mapFragment: SupportMapFragment
-  private lateinit var navigationFragment: SupportNavigationFragment
+  private lateinit var navigationFragment: NavigationFragment
   private var arrivalListener: Navigator.ArrivalListener? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -70,8 +71,13 @@ class SwappingMapAndNavActivity : AppCompatActivity() {
       listOf(EdgeToEdgeMarginConfig(view = findViewById(R.id.container)))
     )
 
-    mapFragment = SupportMapFragment()
-    navigationFragment = SupportNavigationFragment()
+    mapFragment =
+      supportFragmentManager.findFragmentByTag(MAP_FRAGMENT_TAG) as? SupportMapFragment
+        ?: SupportMapFragment.newInstance()
+    navigationFragment =
+      supportFragmentManager.findFragmentByTag(NAVIGATION_FRAGMENT_TAG) as? NavigationFragment
+        ?: NavigationFragment.newInstance()
+    LayoutDelegateApplier.applyLayoutDelegateFromIntent(intent, navigationFragment)
 
     // Start with a basic map on the screen.
     if (savedInstanceState == null) {
@@ -198,7 +204,7 @@ class SwappingMapAndNavActivity : AppCompatActivity() {
    */
   fun stopTripAndShowMapFragment(unused: MenuItem?) {
     navigator?.clearDestinations()
-    if (supportFragmentManager.findFragmentById(R.id.container) is SupportNavigationFragment) {
+    if (supportFragmentManager.findFragmentById(R.id.container) is NavigationFragment) {
       detachOldFragmentAndAddOrAttachNewFragment(
         /*fragmentToDetach=*/ navigationFragment,
         /*fragmentToAttach=*/ mapFragment,
@@ -208,19 +214,18 @@ class SwappingMapAndNavActivity : AppCompatActivity() {
   }
 
   private fun registerArrivalListener() {
-    arrivalListener =
-      Navigator.ArrivalListener {
-        showToast("User has arrived at the destination!")
-        navigator?.stopGuidance()
+    arrivalListener = Navigator.ArrivalListener {
+      showToast("User has arrived at the destination!")
+      navigator?.stopGuidance()
 
-        // Stop simulating vehicle movement.
-        if (BuildConfig.DEBUG) {
-          navigator?.simulator?.unsetUserLocation()
-        }
-
-        // Switch back to the MapView.
-        stopTripAndShowMapFragment(/* unused= */ null)
+      // Stop simulating vehicle movement.
+      if (BuildConfig.DEBUG) {
+        navigator?.simulator?.unsetUserLocation()
       }
+
+      // Switch back to the MapView.
+      stopTripAndShowMapFragment(/* unused= */ null)
+    }
     navigator?.addArrivalListener(arrivalListener)
   }
 

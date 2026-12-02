@@ -20,9 +20,8 @@
     android:layout_height="match_parent"
     android:id="@+id/nav_fragment_layout_container">
 
-    <fragment
+    <androidx.fragment.app.FragmentContainerView
         android:id="@+id/navigation_fragment"
-        android:name="com.google.android.libraries.navigation.SupportNavigationFragment"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:layout_below="@id/nav_info_frame" />

@@ -16,7 +16,6 @@
 
 package com.example.navigationapidemo.layoutdelegate
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -110,10 +109,22 @@ class BottomSheetLayoutDelegateKt : NavigationLayoutDelegate() {
       layout.addView(endControlsContainer, endControlsLayoutParams)
     }
 
+    // Add the custom bottom sheet
+    val bottomSheetView =
+      this.bottomSheetView ?: createBottomSheetView(context).also { this.bottomSheetView = it }
+    if (bottomSheetView.parent == null) {
+      val bottomSheetLayoutParams = createBottomSheetLayoutParams(context)
+      layout.addView(bottomSheetView, bottomSheetLayoutParams)
+    }
+
     // Build constraint set for Navigation Ready state
     if (navigationReadyConstraintSet == null && newState != null) {
-      navigationReadyConstraintSet = buildNavigationReadyConstraintSet(layout, newState)
+      navigationReadyConstraintSet = buildNavigationReadyConstraintSet(layout, context, newState)
     }
+    navigationReadyConstraintSet?.constrainHeight(
+      bottomSheetViewId,
+      getBottomSheetTargetHeight(context),
+    )
 
     // Apply the constraints
     navigationReadyConstraintSet?.applyTo(layout)
@@ -184,6 +195,7 @@ class BottomSheetLayoutDelegateKt : NavigationLayoutDelegate() {
     return layoutParams
   }
 
+  @Suppress("SetTextI18n") // Sample layout delegate placeholder text is not translated.
   private fun createBottomSheetView(context: Context): View {
     val sheetView =
       LinearLayout(context).apply {
@@ -254,6 +266,9 @@ class BottomSheetLayoutDelegateKt : NavigationLayoutDelegate() {
     val view = bottomSheetView ?: return
     isBottomSheetExpanded = !isBottomSheetExpanded
     val targetHeight = getBottomSheetTargetHeight(context)
+    navigationReadyConstraintSet?.constrainHeight(bottomSheetViewId, targetHeight)
+    activeGuidanceConstraintSet?.constrainHeight(bottomSheetViewId, targetHeight)
+    activeGuidanceWithPromptConstraintSet?.constrainHeight(bottomSheetViewId, targetHeight)
     val params = view.layoutParams
     if (params != null) {
       params.height = targetHeight
@@ -263,12 +278,13 @@ class BottomSheetLayoutDelegateKt : NavigationLayoutDelegate() {
 
   private fun buildNavigationReadyConstraintSet(
     layout: ConstraintLayout,
+    context: Context,
     uiState: NavigationReadyUiState,
   ): ConstraintSet {
     val constraintSet = ConstraintSet()
     constraintSet.clone(layout)
 
-    // Constrain viewport to the edges of its parent
+    // Constrain viewport above the bottom sheet
     val viewportId = uiState.viewport.id
     constraintSet.connect(
       viewportId,
@@ -278,24 +294,16 @@ class BottomSheetLayoutDelegateKt : NavigationLayoutDelegate() {
     )
     constraintSet.connect(viewportId, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
     constraintSet.connect(viewportId, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-    constraintSet.connect(
-      viewportId,
-      ConstraintSet.BOTTOM,
-      ConstraintSet.PARENT_ID,
-      ConstraintSet.BOTTOM,
-    )
+    constraintSet.connect(viewportId, ConstraintSet.BOTTOM, bottomSheetViewId, ConstraintSet.TOP)
 
-    // Constrain the logo to the bottom start corner
+    // Constrain the logo to the top of the bottom sheet at the start edge
     val logoId = uiState.googleLogo.id
-    constraintSet.connect(
-      logoId,
-      ConstraintSet.BOTTOM,
-      ConstraintSet.PARENT_ID,
-      ConstraintSet.BOTTOM,
-    )
+    constraintSet.connect(logoId, ConstraintSet.BOTTOM, bottomSheetViewId, ConstraintSet.TOP)
     constraintSet.connect(logoId, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START)
 
-    // Constrain end controls container to the bottom end corner
+    constrainBottomSheet(constraintSet, context)
+
+    // Constrain end controls container to the top of the bottom sheet at the end edge
     constraintSet.connect(
       endControlsContainerId,
       ConstraintSet.TOP,
@@ -305,8 +313,8 @@ class BottomSheetLayoutDelegateKt : NavigationLayoutDelegate() {
     constraintSet.connect(
       endControlsContainerId,
       ConstraintSet.BOTTOM,
-      ConstraintSet.PARENT_ID,
-      ConstraintSet.BOTTOM,
+      bottomSheetViewId,
+      ConstraintSet.TOP,
     )
     constraintSet.connect(
       endControlsContainerId,
@@ -399,6 +407,10 @@ class BottomSheetLayoutDelegateKt : NavigationLayoutDelegate() {
     if (activeGuidanceConstraintSet == null && newState != null) {
       activeGuidanceConstraintSet = buildActiveGuidanceConstraintSet(layout, context, newState)
     }
+    activeGuidanceConstraintSet?.constrainHeight(
+      bottomSheetViewId,
+      getBottomSheetTargetHeight(context),
+    )
 
     // Apply the constraints
     activeGuidanceConstraintSet?.applyTo(layout)
@@ -413,9 +425,9 @@ class BottomSheetLayoutDelegateKt : NavigationLayoutDelegate() {
     newState: NavigationReadyUiState?,
   ) {
     val layout = this.layout ?: return
+    val context = navigationUiParent.viewContext
     // Remove Active Guidance UI elements
     oldState?.turnCard?.let { removeFromParentView(it) }
-    removeFromParentView(bottomSheetView)
     removeFromParentView(exampleCustomButton)
     oldState?.activeGuidanceButtons?.forEach { removeFromParentView(it.view) }
 
@@ -435,6 +447,10 @@ class BottomSheetLayoutDelegateKt : NavigationLayoutDelegate() {
       }
     }
 
+    navigationReadyConstraintSet?.constrainHeight(
+      bottomSheetViewId,
+      getBottomSheetTargetHeight(context),
+    )
     navigationReadyConstraintSet?.applyTo(layout)
     activeGuidanceUiState = null
   }
@@ -682,7 +698,7 @@ class BottomSheetLayoutDelegateKt : NavigationLayoutDelegate() {
     private const val DEFAULT_TURN_CARD_HEIGHT_DP = 150
     private const val CUSTOM_BUTTON_SIZE_DP = 56
 
-    private val CUSTOM_UI_ELEMENT_COLOR = Color.parseColor("#FFA500")
+    @Suppress("UseKtx") private val CUSTOM_UI_ELEMENT_COLOR = Color.parseColor("#FFA500")
     private const val COLLAPSED_BOTTOM_SHEET_HEIGHT_DP = 110
 
     private fun dpToPx(dp: Int, context: Context): Int {
