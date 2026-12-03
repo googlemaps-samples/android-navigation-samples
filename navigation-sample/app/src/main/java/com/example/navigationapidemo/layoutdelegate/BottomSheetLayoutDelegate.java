@@ -134,10 +134,21 @@ public class BottomSheetLayoutDelegate extends NavigationLayoutDelegate {
       layout.addView(endControlsContainer, endControlsLayoutParams);
     }
 
+    // Add the custom bottom sheet
+    if (bottomSheetView == null) {
+      bottomSheetView = createBottomSheetView(context);
+    }
+    if (bottomSheetView.getParent() == null) {
+      LayoutParams bottomSheetLayoutParams = createBottomSheetLayoutParams(context);
+      layout.addView(bottomSheetView, bottomSheetLayoutParams);
+    }
+
     // Build constraint set for Navigation Ready state
     if (navigationReadyConstraintSet == null) {
       navigationReadyConstraintSet = buildNavigationReadyConstraintSet(newState);
     }
+    navigationReadyConstraintSet.constrainHeight(
+        bottomSheetViewId, getBottomSheetTargetHeight(context));
 
     // Apply the constraints
     navigationReadyConstraintSet.applyTo(layout);
@@ -259,6 +270,15 @@ public class BottomSheetLayoutDelegate extends NavigationLayoutDelegate {
     }
     isBottomSheetExpanded = !isBottomSheetExpanded;
     int targetHeight = getBottomSheetTargetHeight(context);
+    if (navigationReadyConstraintSet != null) {
+      navigationReadyConstraintSet.constrainHeight(bottomSheetViewId, targetHeight);
+    }
+    if (activeGuidanceConstraintSet != null) {
+      activeGuidanceConstraintSet.constrainHeight(bottomSheetViewId, targetHeight);
+    }
+    if (activeGuidanceWithPromptConstraintSet != null) {
+      activeGuidanceWithPromptConstraintSet.constrainHeight(bottomSheetViewId, targetHeight);
+    }
     LayoutParams params = bottomSheetView.getLayoutParams();
     if (params != null) {
       params.height = targetHeight;
@@ -270,7 +290,7 @@ public class BottomSheetLayoutDelegate extends NavigationLayoutDelegate {
     ConstraintSet constraintSet = new ConstraintSet();
     constraintSet.clone(layout);
 
-    // Constrain viewport to the edges of its parent
+    // Constrain viewport above the bottom sheet
     constraintSet.connect(
         uiState.getViewport().getId(),
         ConstraintSet.START,
@@ -287,31 +307,27 @@ public class BottomSheetLayoutDelegate extends NavigationLayoutDelegate {
         ConstraintSet.PARENT_ID,
         ConstraintSet.END);
     constraintSet.connect(
-        uiState.getViewport().getId(),
-        ConstraintSet.BOTTOM,
-        ConstraintSet.PARENT_ID,
-        ConstraintSet.BOTTOM);
+        uiState.getViewport().getId(), ConstraintSet.BOTTOM, bottomSheetViewId, ConstraintSet.TOP);
 
-    // Constrain the logo to the bottom start corner
+    // Constrain the logo to the top of the bottom sheet at the start edge
     constraintSet.connect(
         uiState.getGoogleLogo().getId(),
         ConstraintSet.BOTTOM,
-        ConstraintSet.PARENT_ID,
-        ConstraintSet.BOTTOM);
+        bottomSheetViewId,
+        ConstraintSet.TOP);
     constraintSet.connect(
         uiState.getGoogleLogo().getId(),
         ConstraintSet.START,
         ConstraintSet.PARENT_ID,
         ConstraintSet.START);
 
-    // Constrain end controls container to the bottom end corner
+    constrainBottomSheet(constraintSet);
+
+    // Constrain end controls container to the top of the bottom sheet at the end edge
     constraintSet.connect(
         endControlsContainerId, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP);
     constraintSet.connect(
-        endControlsContainerId,
-        ConstraintSet.BOTTOM,
-        ConstraintSet.PARENT_ID,
-        ConstraintSet.BOTTOM);
+        endControlsContainerId, ConstraintSet.BOTTOM, bottomSheetViewId, ConstraintSet.TOP);
     constraintSet.connect(
         endControlsContainerId, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END);
     constraintSet.constrainHeight(endControlsContainerId, ConstraintSet.MATCH_CONSTRAINT);
@@ -422,6 +438,8 @@ public class BottomSheetLayoutDelegate extends NavigationLayoutDelegate {
     if (activeGuidanceConstraintSet == null) {
       activeGuidanceConstraintSet = buildActiveGuidanceConstraintSet(context, newState);
     }
+    activeGuidanceConstraintSet.constrainHeight(
+        bottomSheetViewId, getBottomSheetTargetHeight(context));
 
     // Apply the constraints
     activeGuidanceConstraintSet.applyTo(layout);
@@ -435,12 +453,12 @@ public class BottomSheetLayoutDelegate extends NavigationLayoutDelegate {
       NavigationUiParent navigationUiParent,
       ActiveGuidanceUiState oldState,
       NavigationReadyUiState newState) {
+    Context context = navigationUiParent.getViewContext();
 
     // Remove Active Guidance UI elements
     if (oldState != null && oldState.getTurnCard() != null) {
       removeFromParentView(oldState.getTurnCard());
     }
-    removeFromParentView(bottomSheetView);
     removeFromParentView(exampleCustomButton);
     if (oldState != null && oldState.getActiveGuidanceButtons() != null) {
       for (NavigationUiButton button : oldState.getActiveGuidanceButtons()) {
@@ -465,6 +483,8 @@ public class BottomSheetLayoutDelegate extends NavigationLayoutDelegate {
     }
 
     if (navigationReadyConstraintSet != null && layout != null) {
+      navigationReadyConstraintSet.constrainHeight(
+          bottomSheetViewId, getBottomSheetTargetHeight(context));
       navigationReadyConstraintSet.applyTo(layout);
     }
   }

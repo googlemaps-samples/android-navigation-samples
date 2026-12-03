@@ -29,12 +29,13 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
 import com.example.navigationapidemo.CustomizationPanelsDelegate.logDebugInfo
 import com.example.navigationapidemo.EdgeToEdgeUtil.EdgeToEdgeMarginConfig
+import com.example.navigationapidemo.layoutdelegate.LayoutDelegateApplier
 import com.google.android.libraries.navigation.NavigationApi
 import com.google.android.libraries.navigation.NavigationApi.NavigatorListener
+import com.google.android.libraries.navigation.NavigationFragment
 import com.google.android.libraries.navigation.Navigator
 import com.google.android.libraries.navigation.Navigator.RouteStatus
 import com.google.android.libraries.navigation.SimulationOptions
-import com.google.android.libraries.navigation.SupportNavigationFragment
 import com.google.android.libraries.navigation.Waypoint
 import com.google.android.libraries.navigation.Waypoint.UnsupportedPlaceIdException
 import com.google.android.libraries.places.api.model.Place
@@ -52,7 +53,7 @@ class NavFragmentActivity : AppCompatActivity() {
   private var arrivalListener: Navigator.ArrivalListener? = null
   private var routeChangedListener: Navigator.RouteChangedListener? = null
 
-  private lateinit var navFragment: SupportNavigationFragment
+  private lateinit var navFragment: NavigationFragment
   private var navInfoDisplayFragment: Fragment? = null
 
   @SuppressLint("MissingPermission") // TODO: requestPermissions(...) in here or earlier
@@ -67,9 +68,18 @@ class NavFragmentActivity : AppCompatActivity() {
       listOf(EdgeToEdgeMarginConfig(view = findViewById(R.id.nav_fragment_layout_container)))
     )
 
-    // Obtain a reference to the NavigationFragment
-    navFragment =
-      supportFragmentManager.findFragmentById(R.id.navigation_fragment) as SupportNavigationFragment
+    // Obtain a reference to the NavigationFragment, creating it if needed so the layout delegate
+    // can be applied before the fragment creates its NavigationView.
+    val existingFragment =
+      supportFragmentManager.findFragmentById(R.id.navigation_fragment) as? NavigationFragment
+    navFragment = existingFragment ?: NavigationFragment.newInstance()
+    LayoutDelegateApplier.applyLayoutDelegateFromIntent(intent, navFragment)
+    if (existingFragment == null) {
+      supportFragmentManager
+        .beginTransaction()
+        .add(R.id.navigation_fragment, navFragment)
+        .commitNow()
+    }
 
     // Set up the UI that allows the user to control some NavSDK behaviors in the demo app.
     // These panels set up all the users' selectable options, like whether to show the trip
@@ -177,18 +187,17 @@ class NavFragmentActivity : AppCompatActivity() {
    */
   private fun registerNavigationListeners() {
     withNavigatorAsync {
-      arrivalListener =
-        Navigator.ArrivalListener { // Show an onscreen message
-          showToast("User has arrived at the destination!")
+      arrivalListener = Navigator.ArrivalListener { // Show an onscreen message
+        showToast("User has arrived at the destination!")
 
-          // Stop turn-by-turn guidance and return to TOP_DOWN perspective of the map
-          navigator.stopGuidance()
+        // Stop turn-by-turn guidance and return to TOP_DOWN perspective of the map
+        navigator.stopGuidance()
 
-          // Stop simulating vehicle movement.
-          if (BuildConfig.DEBUG) {
-            navigator.simulator.unsetUserLocation()
-          }
+        // Stop simulating vehicle movement.
+        if (BuildConfig.DEBUG) {
+          navigator.simulator.unsetUserLocation()
         }
+      }
       navigator.addArrivalListener(arrivalListener)
 
       routeChangedListener =
@@ -321,6 +330,13 @@ class NavFragmentActivity : AppCompatActivity() {
   fun toggleSetMyLocationEnabled(unused: View?) {
     withMapAsync {
       CustomizationPanelsDelegate.toggleSetMyLocationEnabled(this@NavFragmentActivity, map)
+    }
+  }
+
+  /** Toggles whether 3D buildings are enabled. */
+  fun toggleBuildingsEnabled(unused: View?) {
+    withMapAsync {
+      CustomizationPanelsDelegate.toggleBuildingsEnabled(this@NavFragmentActivity, map)
     }
   }
 

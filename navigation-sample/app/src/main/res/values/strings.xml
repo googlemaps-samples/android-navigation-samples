@@ -43,4 +43,8 @@
     <string name="trip_progress_bar_prompt">Trip progress\nbar</string>
     <string name="switch_customizations_ui_prompt">Switch Customizations UI On/Off</string>
     <string name="stop_trip_and_show_mapfragment_prompt">Stop trip and show MapFragment</string>
+    <string name="buildings_enabled">Buildings Enabled</string>
+    <string name="buildings_disabled">Buildings Disabled</string>
+    <string name="select_layout_delegate_prompt">Select Layout Delegate</string>
+    <string name="select_layout_delegate_title">Select Layout Delegate</string>
 </resources>

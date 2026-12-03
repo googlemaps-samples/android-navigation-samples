@@ -46,4 +46,13 @@
         android:layout_marginEnd="4dp"
         android:layout_marginStart="4dp"
         android:background="@color/spinner_bg_color" />
+
+    <ToggleButton
+        android:id="@+id/btn_set_buildings_enabled"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:onClick="toggleBuildingsEnabled"
+        android:checked="true"
+        android:textOff="@string/buildings_disabled"
+        android:textOn="@string/buildings_enabled" />
 </LinearLayout>

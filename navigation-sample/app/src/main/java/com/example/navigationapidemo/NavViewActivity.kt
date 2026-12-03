@@ -30,6 +30,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
 import com.example.navigationapidemo.CustomizationPanelsDelegate.logDebugInfo
 import com.example.navigationapidemo.EdgeToEdgeUtil.EdgeToEdgeMarginConfig
+import com.example.navigationapidemo.layoutdelegate.LayoutDelegateApplier
 import com.google.android.libraries.navigation.NavigationApi
 import com.google.android.libraries.navigation.NavigationApi.NavigatorListener
 import com.google.android.libraries.navigation.NavigationView
@@ -72,6 +73,7 @@ class NavViewActivity : AppCompatActivity() {
     )
 
     navView = findViewById(R.id.navigation_view)
+    LayoutDelegateApplier.applyLayoutDelegateFromIntent(intent, navView)
 
     navView.onCreate(savedInstanceState)
 
@@ -181,16 +183,15 @@ class NavViewActivity : AppCompatActivity() {
    */
   private fun registerNavigationListeners() {
     withNavigatorAsync {
-      arrivalListener =
-        Navigator.ArrivalListener { // Show an onscreen message
-          showToast("User has arrived at the destination!")
-          navigator.clearDestinations()
+      arrivalListener = Navigator.ArrivalListener { // Show an onscreen message
+        showToast("User has arrived at the destination!")
+        navigator.clearDestinations()
 
-          // Stop simulating vehicle movement.
-          if (BuildConfig.DEBUG) {
-            navigator.simulator?.unsetUserLocation()
-          }
+        // Stop simulating vehicle movement.
+        if (BuildConfig.DEBUG) {
+          navigator.simulator?.unsetUserLocation()
         }
+      }
       navigator.addArrivalListener(arrivalListener)
 
       routeChangedListener =
@@ -389,6 +390,11 @@ class NavViewActivity : AppCompatActivity() {
   /** Toggles the visibility of the Trip Progress Bar UI. This is an EXPERIMENTAL FEATURE. */
   fun toggleTripProgressBarUi(unused: View?) {
     CustomizationPanelsDelegate.toggleTripProgressBarUI(this, navView::setTripProgressBarEnabled)
+  }
+
+  /** Toggles whether 3D buildings are enabled. */
+  fun toggleBuildingsEnabled(unused: View?) {
+    withMapAsync { CustomizationPanelsDelegate.toggleBuildingsEnabled(this@NavViewActivity, map) }
   }
 
   /** Logs some debug information to the logcat from the Navigator, upon user request. */

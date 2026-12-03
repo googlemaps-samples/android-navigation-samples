@@ -35,9 +35,9 @@ import com.google.android.gms.maps.GoogleMap.OnCameraFollowLocationCallback
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.libraries.navigation.ForceNightMode
+import com.google.android.libraries.navigation.NavigationFragment
 import com.google.android.libraries.navigation.Navigator
 import com.google.android.libraries.navigation.OnNavigationUiChangedListener
-import com.google.android.libraries.navigation.SupportNavigationFragment
 import com.google.common.base.MoreObjects
 
 /**
@@ -46,8 +46,8 @@ import com.google.common.base.MoreObjects
  *
  * Users are initially presented with a simple overlay of toggles that allow them to select which
  * type of runtime behavior to stress. "Nav methods" refer to behaviors on [Navigator]. "View
- * methods" refer to behaviors on [NavigationView] or [SupportNavigationFragment]. And "Map methods"
- * refer to behaviors on [GoogleMap].
+ * methods" refer to behaviors on [NavigationView] or [NavigationFragment]. And "Map methods" refer
+ * to behaviors on [GoogleMap].
  *
  * Clicking one of the toggles will expand a list of corresponding behaviors, presented as a panel
  * of buttons, spinners etc for the user to play with. The user can always hide/show the entire
@@ -244,6 +244,12 @@ internal object CustomizationPanelsDelegate {
   fun toggleSetMyLocationEnabled(activity: Activity, googleMap: GoogleMap) {
     val toggleButton = activity.findViewById<ToggleButton>(R.id.btn_set_my_location_enabled)
     googleMap.isMyLocationEnabled = toggleButton.isChecked
+  }
+
+  /** Toggles whether 3D buildings are enabled. */
+  fun toggleBuildingsEnabled(activity: Activity, googleMap: GoogleMap) {
+    val toggleButton = activity.findViewById<ToggleButton>(R.id.btn_set_buildings_enabled)
+    googleMap.isBuildingsEnabled = toggleButton.isChecked
   }
 
   ///////////////////////////////////////////////////////////////////////////////////////
