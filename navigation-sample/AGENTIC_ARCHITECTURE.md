@@ -49,7 +49,7 @@ All requests and responses use `application/json`. When `AGENT_SERVER_SECRET` is
 ```json
 {
   "status": "ok",
-  "model": "gemini-2.5-flash",
+  "model": "gemini-3.5-flash",
   "apiKeyConfigured": true,
   "authRequired": false
 }

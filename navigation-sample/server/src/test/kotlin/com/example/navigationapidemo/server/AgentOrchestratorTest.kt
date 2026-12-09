@@ -503,6 +503,88 @@ class AgentOrchestratorTest {
         assertEquals(null, invalidStopGateway.recordedRequests[0].nextStop)
     }
 
+    @Test
+    fun transientModelFailureAfterHeldSideEffectResumesWithoutReexecutingSideEffect() {
+        val rawModelContent =
+            modelFunctionCallContent(
+                FunctionCall.builder().id("c-stop").name("stopNavigation").args(emptyMap()).build(),
+                FunctionCall.builder().id("c-complete").name("completeTrip").args(emptyMap()).build(),
+            )
+        var modelCalls = 0
+        val flakyGateway =
+            object : ModelGateway {
+                override fun generate(request: ModelTurnRequest): ModelTurnResponse {
+                    modelCalls++
+                    return when (modelCalls) {
+                        1 ->
+                            ModelTurnResponse(
+                                rawModelContent = rawModelContent,
+                                functionCalls =
+                                    listOf(
+                                        ExtractedFunctionCall("c-stop", "c-stop", "stopNavigation", JsonObject(emptyMap())),
+                                        ExtractedFunctionCall("c-complete", "c-complete", "completeTrip", JsonObject(emptyMap())),
+                                    ),
+                                text = null,
+                                groundingSources = emptyList(),
+                            )
+
+                        2 -> throw ModelGatewayException("Transient upstream 502")
+                        else ->
+                            ModelTurnResponse(
+                                rawModelContent = modelTextContent("Navigation stopped and order 4082 is completed."),
+                                functionCalls = emptyList(),
+                                text = "Navigation stopped and order 4082 is completed.",
+                                groundingSources = emptyList(),
+                            )
+                    }
+                }
+            }
+        val orchestrator = AgentOrchestrator(testConfig, flakyGateway)
+
+        val paused =
+            orchestrator.startTurn(
+                ChatStartRequest(query = "I arrived, complete my delivery.", clientTools = sampleClientTools)
+            )
+        val resultsRequest =
+            ChatToolResultsRequest(
+                sessionId = paused.sessionId!!,
+                round = 1,
+                results =
+                    listOf(
+                        ClientToolResult(
+                            callId = "c-stop",
+                            name = "stopNavigation",
+                            response = buildJsonObject { put("stopped", true) },
+                            latencyMillis = 10,
+                        )
+                    ),
+            )
+
+        // First submit executes completeTrip, then fails transiently inside runModelLoop.
+        assertFailsWith<ModelGatewayException> {
+            orchestrator.submitToolResults(resultsRequest)
+        }
+        assertEquals(2, modelCalls)
+
+        // Wrong round is still rejected while waiting to resume round 1.
+        assertFailsWith<InvalidRequestException> {
+            orchestrator.submitToolResults(resultsRequest.copy(round = 99))
+        }
+
+        // Retrying round 1 resumes runModelLoop without re-executing completeTrip.
+        val done = orchestrator.submitToolResults(resultsRequest)
+        assertEquals(TurnStatus.DONE, done.status)
+        assertEquals(TurnOutcome.ANSWERED, done.outcome)
+        assertEquals(3, modelCalls)
+        assertEquals(1, done.partnerActions?.size, "Held side-effect tool must not re-execute on retry")
+        assertEquals(1, done.trace?.toolCalls?.count { it.tool == "completeTrip" })
+
+        // Subsequent retry after success returns the cached response without calling the model again.
+        val cached = orchestrator.submitToolResults(resultsRequest)
+        assertEquals(done, cached)
+        assertEquals(3, modelCalls)
+    }
+
     private fun modelFunctionCallContent(vararg calls: FunctionCall): Content =
         Content.builder()
             .role("model")

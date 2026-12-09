@@ -36,7 +36,7 @@ data class ServerConfig(
             "apiKeyConfigured=$apiKeyConfigured, authRequired=$authRequired, port=$port)"
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        const val DEFAULT_MODEL = "gemini-3.5-flash"
         const val DEFAULT_API_VERSION = "v1"
         const val DEFAULT_PORT = 8080
 

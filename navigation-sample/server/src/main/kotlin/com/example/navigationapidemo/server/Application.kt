@@ -23,6 +23,7 @@ import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.ApplicationCallPipeline
+import io.ktor.server.application.ApplicationStopped
 import io.ktor.server.application.call
 import io.ktor.server.application.install
 import io.ktor.server.engine.embeddedServer
@@ -39,6 +40,8 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import org.slf4j.LoggerFactory
 
@@ -55,6 +58,7 @@ fun main() {
 
     logger.info("Starting Agentic Navigation sample server on {}:{} ({})", host, config.port, config)
     embeddedServer(Netty, port = config.port, host = host) {
+        monitor.subscribe(ApplicationStopped) { gateway?.close() }
         agentServerModule(config, orchestrator)
     }.start(wait = true)
 }
@@ -152,7 +156,7 @@ private suspend fun ApplicationCall.handleOrchestratorCall(
     block: () -> ChatTurnResponse,
 ) {
     try {
-        val response = block()
+        val response = withContext(Dispatchers.IO) { block() }
         respond(HttpStatusCode.OK, response)
     } catch (e: SessionExpiredException) {
         respondError(

@@ -49,6 +49,7 @@ class SessionState(
 ) {
     val lock: Any = Any()
     var pendingRound: PendingRoundState? = null
+    var resumableAfterRound: Int? = null
     var toolRoundsExecuted: Int = 0
     val partnerActions: MutableList<PartnerAction> = mutableListOf()
     private val groundingSourcesByUri: LinkedHashMap<String, GroundingSource> = linkedMapOf()

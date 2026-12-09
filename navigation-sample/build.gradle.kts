@@ -26,16 +26,6 @@ plugins {
     alias(libs.plugins.maps.secrets) apply false
 }
 
-allprojects {
-    // Required: you must exclude the Google Play services Maps SDK from
-    // your transitive dependencies. This ensures there won't be
-    // multiple copies of Google Maps SDK in your binary, as Navigation SDK
-    // already bundles the Google Maps SDK.
-    configurations.matching { it.name == "implementation" }.configureEach {
-        exclude(group = "com.google.android.gms", module = "play-services-maps")
-    }
-}
-
 tasks.register<Delete>("clean") {
     delete(layout.buildDirectory)
 }

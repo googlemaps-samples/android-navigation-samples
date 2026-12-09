@@ -154,6 +154,12 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
 }
 
+// Required: exclude the Google Play services Maps SDK from all transitive configurations in :app
+// so there aren't duplicate copies of the Maps SDK (Navigation SDK bundles its own).
+configurations.all {
+    exclude(group = "com.google.android.gms", module = "play-services-maps")
+}
+
 secrets {
     // To add your Maps API key to this project:
     // 1. Create a secrets.properties file in the root project directory
@@ -161,9 +167,19 @@ secrets {
     //        MAPS_API_KEY=YOUR_API_KEY
     propertiesFileName = "secrets.properties"
     defaultPropertiesFileName = "local.defaults.properties"
-    // Handled explicitly in defaultConfig above so empty AGENT_SERVER_SECRET= is valid
-    // and overrides work from either local.properties or secrets.properties.
-    ignoreList.addAll(listOf("AGENT_SERVER_URL", "AGENT_SERVER_SECRET"))
+    // AGENT_SERVER_URL / AGENT_SERVER_SECRET are handled explicitly in defaultConfig above;
+    // server-only Gemini keys/settings are ignored so they can never leak into :app's BuildConfig.
+    ignoreList.addAll(
+        listOf(
+            "AGENT_SERVER_URL",
+            "AGENT_SERVER_SECRET",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GEMINI_MODEL",
+            "GEMINI_API_VERSION",
+            "ENABLE_MAPS_GROUNDING",
+        )
+    )
 }
 
 tasks.register("installAndLaunch") {

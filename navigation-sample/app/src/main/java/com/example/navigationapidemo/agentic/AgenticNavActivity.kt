@@ -62,6 +62,7 @@ import com.google.android.libraries.navigation.Navigator
 import com.google.android.libraries.navigation.Navigator.RouteStatus
 import com.google.android.libraries.navigation.SimulationOptions
 import com.google.android.libraries.navigation.Waypoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -189,7 +190,14 @@ class AgenticNavActivity : AppCompatActivity() {
                 context = this,
                 coroutineScope = lifecycleScope,
                 queryHandler = { query ->
-                    val result = agentClient.askTurn(query)
+                    val result =
+                        try {
+                            agentClient.askTurn(query)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            AgentTurnResult(answer = RemoteAgentClient.GENERIC_ERROR_FALLBACK)
+                        }
                     pendingTurnForBanner =
                         transcriptStore.appendTurn(
                             query = query,
