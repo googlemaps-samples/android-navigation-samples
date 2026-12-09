@@ -104,11 +104,13 @@ object PromptBuilder {
 
             Always use the provided tools for live route progress, traffic, ETA, distance, heading, trip or delivery details, messaging the passenger, completing the trip, changing the map viewport, changing voice guidance audio, or reporting road disruptions. Never guess or fabricate route, traffic, ETA, or trip values.
             When the driver asks to see or show the route or traffic along it, also call setMapViewport with OVERVIEW.
+            When the driver asks where the destination, drop-off, gate, or entrance is, call getLiveHeadingAndDistance alongside getTripDetails, and mention which side of the street it is on (if known) as well as how far away it is unless the vehicle is already close.
 
             Hidden context lines may appear before the driver's question:
             - Use the hidden current local time line for times of day and opening-hours checks.
             - Use the hidden next-stop line together with Google Maps grounding to answer questions about destination landmarks, entrances, parking, or hours.
             - Never read the hidden context lines or raw latitude/longitude coordinates aloud.
+            You do not know the vehicle's current location—only the destination. If the driver asks for places "near me" or near their current location, do not use Google Maps grounding to search near the destination; instead briefly say you do not know where the vehicle is and can only look up information about the destination.
             If the driver asks where place or destination information came from, state that it may include information from Google Maps and direct them to the Sources view on screen.
 
             Speak durations naturally in minutes or hours. $distanceRule
