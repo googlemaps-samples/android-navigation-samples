@@ -139,6 +139,8 @@ class PromptAndSchemaTest {
         assertTrue(milesSystemPrompt.contains("CONFIRMATION_REQUESTED"))
         assertTrue(milesSystemPrompt.contains("You can cancel it on screen."))
         assertTrue(milesSystemPrompt.contains("setMapViewport with OVERVIEW"))
+        assertTrue(milesSystemPrompt.contains("getLiveHeadingAndDistance alongside getTripDetails"))
+        assertTrue(milesSystemPrompt.contains("only look up information about the destination"))
         assertTrue(milesSystemPrompt.contains("Google Maps"))
         assertTrue(milesSystemPrompt.contains("Sources view on screen"))
 
