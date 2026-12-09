@@ -20,6 +20,7 @@ import com.google.genai.Client
 import com.google.genai.errors.ApiException
 import com.google.genai.errors.ClientException
 import com.google.genai.types.AutomaticFunctionCallingConfig
+import com.google.genai.types.Candidate
 import com.google.genai.types.Content
 import com.google.genai.types.FunctionDeclaration
 import com.google.genai.types.FunctionResponse
@@ -312,7 +313,7 @@ class GeminiModelGateway(
         }
 
         internal fun extractGroundingSources(
-            candidate: com.google.genai.types.Candidate?,
+            candidate: Candidate?,
         ): List<GroundingSource> {
             val chunks =
                 candidate

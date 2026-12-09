@@ -126,6 +126,17 @@ class AgentOrchestrator(
                 return@synchronized cached
             }
 
+            // Transient model failure retry: if side-effect tools and history for this round were
+            // already committed before a prior runModelLoop failure, resume Gemini directly without
+            // re-executing side-effect tools or returning 400.
+            if (session.resumableAfterRound == request.round) {
+                val gateway = modelGateway ?: throw ApiKeyMissingException()
+                val response = runModelLoop(session, gateway)
+                session.resumableAfterRound = null
+                session.roundResponseCache[request.round] = response
+                return@synchronized response
+            }
+
             val pending = session.pendingRound
                 ?: throw InvalidRequestException(
                     message = "Session has no pending tool calls for round ${request.round}.",
@@ -220,9 +231,11 @@ class AgentOrchestrator(
             session.history.add(GeminiModelGateway.buildFunctionResponseContent(orderedResponses))
             session.pendingRound = null
             session.toolRoundsExecuted = pending.round
+            session.resumableAfterRound = pending.round
 
             val gateway = modelGateway ?: throw ApiKeyMissingException()
             val response = runModelLoop(session, gateway)
+            session.resumableAfterRound = null
             session.roundResponseCache[request.round] = response
             response
         }

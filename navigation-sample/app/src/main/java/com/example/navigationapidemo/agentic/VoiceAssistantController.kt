@@ -423,7 +423,7 @@ class VoiceAssistantController(
                 ttsPort.stop()
                 audioFocusPort.abandonDuckFocus()
             }
-        } else if (pendingAnswer != null && (_state == State.SPEAKING || _state == State.THINKING)) {
+        } else if (pendingAnswer != null && _state == State.SPEAKING) {
             speakPendingAnswer()
         }
     }
@@ -431,7 +431,7 @@ class VoiceAssistantController(
     private fun handleUtteranceFinished(utteranceId: String?) {
         if (destroyed) return
         if (utteranceId == null || utteranceId != currentUtteranceId) return
-        if (_state == State.THINKING || _state == State.SPEAKING) {
+        if (_state == State.SPEAKING) {
             currentUtteranceId = null
             pendingAnswer = null
             audioFocusPort.abandonDuckFocus()
@@ -622,9 +622,17 @@ private class AndroidSpeechRecognizerPort(
     }
 }
 
+private fun createAssistantAudioAttributes(): AudioAttributes =
+    AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+
 private class AndroidTextToSpeechPort(context: Context) : TextToSpeechPort {
+    @Volatile private var initialized = false
     @Volatile private var ready = false
     @Volatile private var isShutdown = false
+    @Volatile private var pendingUtterance: Pair<String, String>? = null
     @Volatile private var utteranceListener: ((String?) -> Unit)? = null
     private var tts: TextToSpeech? = null
 
@@ -632,9 +640,31 @@ private class AndroidTextToSpeechPort(context: Context) : TextToSpeechPort {
         tts =
             TextToSpeech(context.applicationContext) { status ->
                 if (isShutdown) return@TextToSpeech
-                ready = status == TextToSpeech.SUCCESS
-                if (ready) {
+                val succeeded = status == TextToSpeech.SUCCESS
+                if (succeeded) {
+                    tts?.setAudioAttributes(createAssistantAudioAttributes())
                     tts?.language = Locale.getDefault()
+                }
+                ready = succeeded
+                initialized = true
+
+                val pending = pendingUtterance
+                pendingUtterance = null
+                if (pending != null) {
+                    val result =
+                        if (succeeded) {
+                            tts?.speak(
+                                pending.first,
+                                TextToSpeech.QUEUE_FLUSH,
+                                null,
+                                pending.second,
+                            ) ?: TextToSpeech.ERROR
+                        } else {
+                            TextToSpeech.ERROR
+                        }
+                    if (result != TextToSpeech.SUCCESS) {
+                        utteranceListener?.invoke(pending.second)
+                    }
                 }
             }
     }
@@ -662,17 +692,24 @@ private class AndroidTextToSpeechPort(context: Context) : TextToSpeechPort {
     }
 
     override fun speak(text: String, utteranceId: String): Int {
-        if (!ready || isShutdown) return TextToSpeech.ERROR
+        if (isShutdown) return TextToSpeech.ERROR
+        if (!initialized) {
+            pendingUtterance = text to utteranceId
+            return TextToSpeech.SUCCESS
+        }
+        if (!ready) return TextToSpeech.ERROR
         return tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId) ?: TextToSpeech.ERROR
     }
 
     override fun stop() {
+        pendingUtterance = null
         tts?.stop()
     }
 
     override fun shutdown() {
         isShutdown = true
         ready = false
+        pendingUtterance = null
         utteranceListener = null
         val engine = tts ?: return
         tts = null
@@ -694,12 +731,7 @@ private class AndroidAudioFocusPort(context: Context) : AudioFocusPort {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val request =
                 AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
+                    .setAudioAttributes(createAssistantAudioAttributes())
                     .setOnAudioFocusChangeListener(focusChangeListener)
                     .build()
             exclusiveRequest = request
@@ -726,12 +758,7 @@ private class AndroidAudioFocusPort(context: Context) : AudioFocusPort {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val request =
                 AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
+                    .setAudioAttributes(createAssistantAudioAttributes())
                     .setOnAudioFocusChangeListener(focusChangeListener)
                     .build()
             duckRequest = request

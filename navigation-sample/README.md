@@ -33,7 +33,7 @@ Export your Gemini API key and launch the Ktor relay server:
 ```bash
 export GEMINI_API_KEY="YOUR_GEMINI_API_KEY"
 # Optional overrides:
-# export GEMINI_MODEL="gemini-3.5-flash"       # default: gemini-3.5-flash-lite
+# export GEMINI_MODEL="gemini-3.5-flash"       # default: gemini-3.5-flash
 # export GEMINI_API_VERSION="v1"               # default: v1
 # export ENABLE_MAPS_GROUNDING="true"          # default: true
 # export AGENT_SERVER_SECRET="dev-secret-123"  # optional shared secret

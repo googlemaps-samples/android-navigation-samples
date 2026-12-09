@@ -23,7 +23,9 @@ import com.google.android.libraries.navigation.agentic.ToolExecutor
 import com.google.android.libraries.navigation.agentic.ToolName
 import com.google.android.libraries.navigation.agentic.ToolResult
 import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 /** Public-AAR-safe representation of a NavSDK [com.google.android.libraries.navigation.agentic.ToolDescriptor]. */
 data class NavToolDescriptor(
@@ -63,42 +65,44 @@ class NavSdkToolBridge(
             )
         }
 
-    override suspend fun execute(toolName: String, argumentsJson: String): NavToolOutcome {
-        val executor = executorProvider()
-        val resolvedName =
-            executor.toolDescriptors.firstOrNull { it.name.rawValue == toolName }?.name
-                ?: KNOWN_TOOLS_BY_RAW_VALUE[toolName]
-                ?: return NavToolOutcome.Failure(
-                    errorCode = ToolErrorCode.UNSUPPORTED_TOOL.name,
-                    message = "Unsupported navigation tool: $toolName",
-                )
+    override suspend fun execute(toolName: String, argumentsJson: String): NavToolOutcome =
+        withContext(Dispatchers.Main.immediate) {
+            val executor = executorProvider()
+            val resolvedName =
+                executor.toolDescriptors.firstOrNull { it.name.rawValue == toolName }?.name
+                    ?: KNOWN_TOOLS_BY_RAW_VALUE[toolName]
+                    ?: return@withContext NavToolOutcome.Failure(
+                        errorCode = ToolErrorCode.UNSUPPORTED_TOOL.name,
+                        message = "Unsupported navigation tool: $toolName",
+                    )
 
-        return suspendCancellableCoroutine { continuation ->
-            executor.execute(
-                resolvedName,
-                argumentsJson,
-                object : ToolExecutionCallback {
-                    override fun onSuccess(result: ToolResult) {
-                        if (continuation.isActive) {
-                            continuation.resume(NavToolOutcome.Success(result.jsonString))
+            suspendCancellableCoroutine<NavToolOutcome> { continuation ->
+                executor.execute(
+                    resolvedName,
+                    argumentsJson,
+                    object : ToolExecutionCallback {
+                        override fun onSuccess(result: ToolResult) {
+                            if (continuation.isActive) {
+                                continuation.resume(NavToolOutcome.Success(result.jsonString))
+                            }
                         }
-                    }
 
-                    override fun onFailure(exception: ToolExecutionException) {
-                        if (continuation.isActive) {
-                            val code = mapErrorCode(exception.errorCode)
-                            continuation.resume(
-                                NavToolOutcome.Failure(
-                                    errorCode = code,
-                                    message = exception.message?.takeIf { it.isNotBlank() } ?: code,
+                        override fun onFailure(exception: ToolExecutionException) {
+                            if (continuation.isActive) {
+                                val code = mapErrorCode(exception.errorCode)
+                                continuation.resume(
+                                    NavToolOutcome.Failure(
+                                        errorCode = code,
+                                        message =
+                                            exception.message?.takeIf { it.isNotBlank() } ?: code,
+                                    )
                                 )
-                            )
+                            }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
         }
-    }
 
     companion object {
         private val KNOWN_TOOLS_BY_RAW_VALUE: Map<String, ToolName> =
