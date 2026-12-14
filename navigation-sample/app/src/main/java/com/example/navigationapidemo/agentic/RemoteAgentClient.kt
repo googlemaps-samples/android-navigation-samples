@@ -17,6 +17,7 @@
 package com.example.navigationapidemo.agentic
 
 import android.util.Log
+import com.example.navigationapidemo.BuildConfig
 import com.google.android.libraries.navigation.Navigator
 import java.io.IOException
 import java.net.ConnectException
@@ -27,11 +28,15 @@ import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -50,6 +55,7 @@ data class AgentTurnResult(
     val answer: String,
     val partnerActions: List<PartnerActionPayload> = emptyList(),
     val groundingSources: List<GroundingSourcePayload> = emptyList(),
+    val mapsGroundingFallback: Boolean = false,
 )
 
 /** Injectable HTTP seam so [RemoteAgentClient] can be unit tested completely offline. */
@@ -89,45 +95,66 @@ class HttpUrlConnectionTransport(
         headers: Map<String, String>,
         jsonBody: String?,
     ): HttpResponseData =
-        withContext(ioDispatcher) {
-            val connection = (URL(url).openConnection() as HttpURLConnection)
-            val cancellationHandle =
-                coroutineContext[Job]?.invokeOnCompletion { cause ->
-                    if (cause is CancellationException) {
-                        connection.disconnect()
-                    }
-                }
-            try {
-                connection.requestMethod = method
-                connection.connectTimeout = connectTimeoutMillis
-                connection.readTimeout = readTimeoutMillis
-                connection.setRequestProperty("Accept", "application/json")
-                headers.forEach { (key, value) -> connection.setRequestProperty(key, value) }
+        suspendCancellableCoroutine { continuation ->
+            val connectionRef = AtomicReference<HttpURLConnection?>()
+            continuation.invokeOnCancellation {
+                val activeConnection = connectionRef.getAndSet(null) ?: return@invokeOnCancellation
+                ioDispatcher.dispatch(EmptyCoroutineContext) { activeConnection.disconnect() }
+            }
 
-                if (jsonBody != null) {
-                    connection.doOutput = true
-                    connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    val bytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
-                    connection.setFixedLengthStreamingMode(bytes.size)
-                    connection.outputStream.use { out ->
-                        out.write(bytes)
-                        out.flush()
+            ioDispatcher.dispatch(EmptyCoroutineContext) {
+                if (!continuation.isActive) return@dispatch
+                var openedConnection: HttpURLConnection? = null
+                try {
+                    val connection = (URL(url).openConnection() as HttpURLConnection)
+                    openedConnection = connection
+                    connectionRef.set(connection)
+                    if (!continuation.isActive) {
+                        connectionRef.getAndSet(null)?.disconnect()
+                        return@dispatch
                     }
-                }
 
-                val statusCode = connection.responseCode
-                val stream =
-                    if (statusCode in 200..299) {
-                        connection.inputStream
-                    } else {
-                        connection.errorStream
+                    connection.requestMethod = method
+                    connection.connectTimeout = connectTimeoutMillis
+                    connection.readTimeout = readTimeoutMillis
+                    connection.setRequestProperty("Accept", "application/json")
+                    headers.forEach { (key, value) -> connection.setRequestProperty(key, value) }
+
+                    if (jsonBody != null) {
+                        connection.doOutput = true
+                        connection.setRequestProperty(
+                            "Content-Type",
+                            "application/json; charset=UTF-8",
+                        )
+                        val bytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
+                        connection.setFixedLengthStreamingMode(bytes.size)
+                        connection.outputStream.use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        }
                     }
-                val body =
-                    stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
-                HttpResponseData(statusCode = statusCode, body = body)
-            } finally {
-                cancellationHandle?.dispose()
-                connection.disconnect()
+
+                    val statusCode = connection.responseCode
+                    val stream =
+                        if (statusCode in 200..299) {
+                            connection.inputStream
+                        } else {
+                            connection.errorStream
+                        }
+                    val body =
+                        stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
+                            .orEmpty()
+                    if (continuation.isActive) {
+                        continuation.resume(HttpResponseData(statusCode = statusCode, body = body))
+                    }
+                } catch (e: Throwable) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(e)
+                    }
+                } finally {
+                    connectionRef.getAndSet(null)?.disconnect()
+                    openedConnection?.disconnect()
+                }
             }
         }
 
@@ -143,14 +170,19 @@ class HttpUrlConnectionTransport(
  */
 class RemoteAgentClient(
     serverBaseUrl: String,
-    private val serverSecret: String = "",
     private val toolBridge: NavToolBridge,
     private val httpTransport: HttpTransport = HttpUrlConnectionTransport(),
     private val nextStopProvider: () -> NextStopPayload? = { null },
     private val localeProvider: () -> String = { Locale.getDefault().toLanguageTag() },
     private val timeZoneProvider: () -> String = { TimeZone.getDefault().id },
+    private val requestIdProvider: () -> String = { UUID.randomUUID().toString() },
     private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000L },
-    private val logSink: (String) -> Unit = { chunk -> Log.i(TAG, chunk) },
+    private val logSink: (String) -> Unit = { chunk ->
+        if (BuildConfig.DEBUG) {
+            Log.i(TAG, chunk)
+        }
+    },
+    private val confirmStopNavigation: suspend () -> Boolean = { false },
     private val onGuidanceAudioChanged: (mode: String?, volume: String?) -> Unit = { _, _ -> },
     private val onNavigationStopped: () -> Unit = {},
     private val onPartnerAction: (PartnerActionPayload) -> Unit = {},
@@ -178,15 +210,13 @@ class RemoteAgentClient(
         val trimmedQuery = query.trim()
         if (trimmedQuery.isEmpty()) return AgentTurnResult(answer = DEFAULT_NO_ANSWER_FALLBACK)
 
-        // Kill-switch fast fail: if NavSDK tool descriptors are empty, do not call :server.
+        // Degrade gracefully when NavSDK tool descriptors are empty: still send the turn with an
+        // empty clientTools list so partner tools and Google Maps grounding remain available.
         val descriptors = toolBridge.getToolDescriptors()
-        if (descriptors.isEmpty()) {
-            return AgentTurnResult(answer = TOOLS_UNAVAILABLE_FALLBACK)
-        }
 
-        val headers = buildAuthHeaders()
         val startPayload =
             ChatStartPayload(
+                requestId = requestIdProvider(),
                 query = trimmedQuery,
                 locale = localeProvider(),
                 timeZone = timeZoneProvider(),
@@ -201,13 +231,13 @@ class RemoteAgentClient(
                     },
             )
 
+        val encodedStart = AgentProtocolJson.encodeToString(startPayload)
         var turn =
             try {
                 val httpResponse =
-                    httpTransport.postJson(
+                    postWithTransientRetry(
                         url = "$normalizedBaseUrl/api/chat/start",
-                        headers = headers,
-                        jsonBody = AgentProtocolJson.encodeToString(startPayload),
+                        jsonBody = encodedStart,
                     )
                 decodeTurnPayload(httpResponse)
             } catch (e: CancellationException) {
@@ -243,9 +273,8 @@ class RemoteAgentClient(
             turn =
                 try {
                     val httpResponse =
-                        postToolResultsWithTimeoutRetry(
+                        postWithTransientRetry(
                             url = "$normalizedBaseUrl/api/chat/tool-results",
-                            headers = headers,
                             jsonBody = encodedResults,
                         )
                     decodeTurnPayload(httpResponse)
@@ -280,6 +309,7 @@ class RemoteAgentClient(
                     answer = answer,
                     partnerActions = partnerActions,
                     groundingSources = sources,
+                    mapsGroundingFallback = turn.mapsGroundingFallback,
                 )
             }
 
@@ -289,17 +319,22 @@ class RemoteAgentClient(
         }
     }
 
-    private suspend fun postToolResultsWithTimeoutRetry(
+    private suspend fun postWithTransientRetry(
         url: String,
-        headers: Map<String, String>,
         jsonBody: String,
     ): HttpResponseData {
-        return try {
-            httpTransport.postJson(url = url, headers = headers, jsonBody = jsonBody)
-        } catch (e: SocketTimeoutException) {
-            // Safe 1x idempotent retry using the exact same (sessionId, round) payload.
-            httpTransport.postJson(url = url, headers = headers, jsonBody = jsonBody)
+        val firstResponse =
+            try {
+                httpTransport.postJson(url = url, jsonBody = jsonBody)
+            } catch (_: SocketTimeoutException) {
+                // Safe 1x idempotent retry using the exact same requestId or (sessionId, round).
+                return httpTransport.postJson(url = url, jsonBody = jsonBody)
+            }
+        if (firstResponse.statusCode == HTTP_BAD_GATEWAY) {
+            // Server preserves the pending session/round on 502 MODEL_ERROR so one retry resumes cleanly.
+            return httpTransport.postJson(url = url, jsonBody = jsonBody)
         }
+        return firstResponse
     }
 
     private suspend fun executeClientTools(
@@ -307,6 +342,26 @@ class RemoteAgentClient(
     ): List<ClientToolResultPayload> =
         toolCalls.map { call ->
             val started = monotonicMillis()
+            if (call.name == STOP_NAVIGATION_TOOL) {
+                val confirmed = confirmStopNavigation()
+                if (!confirmed) {
+                    val elapsed = (monotonicMillis() - started).coerceAtLeast(0L)
+                    return@map ClientToolResultPayload(
+                        callId = call.callId,
+                        name = call.name,
+                        response =
+                            buildJsonObject {
+                                put("status", ERROR_NOT_CONFIRMED)
+                                put(
+                                    "message",
+                                    "Driver did not confirm stopping navigation. Navigation continues.",
+                                )
+                            },
+                        latencyMillis = elapsed,
+                        errorCode = ERROR_NOT_CONFIRMED,
+                    )
+                }
+            }
             val outcome = toolBridge.execute(call.name, call.args.toString())
             val elapsed = (monotonicMillis() - started).coerceAtLeast(0L)
 
@@ -362,7 +417,6 @@ class RemoteAgentClient(
         }
         val fallbackErrorCode =
             when (httpResponse.statusCode) {
-                401 -> "UNAUTHORIZED"
                 404 -> "SESSION_EXPIRED"
                 400 -> "INVALID_REQUEST"
                 502 -> "MODEL_ERROR"
@@ -392,13 +446,6 @@ class RemoteAgentClient(
         return null
     }
 
-    private fun buildAuthHeaders(): Map<String, String> =
-        if (serverSecret.isNotBlank()) {
-            mapOf(SAMPLE_AUTH_HEADER to serverSecret)
-        } else {
-            emptyMap()
-        }
-
     private fun logUtf8Chunked(message: String) {
         chunkUtf8(message, MAX_LOGCAT_CHUNK_BYTES).forEach(logSink)
     }
@@ -407,7 +454,6 @@ class RemoteAgentClient(
         when (errorCode) {
             "SESSION_EXPIRED" -> "That request timed out. Please ask again."
             "API_KEY_MISSING" -> "The assistant server is missing its API key."
-            "UNAUTHORIZED" -> "Unable to authenticate with the assistant server."
             "MODEL_ERROR" -> "The assistant had trouble answering. Please try again."
             "INVALID_REQUEST" -> "Sorry, that request could not be processed."
             else -> GENERIC_ERROR_FALLBACK
@@ -415,17 +461,17 @@ class RemoteAgentClient(
 
     companion object {
         private const val TAG = "RemoteAgentClient"
-        const val SAMPLE_AUTH_HEADER = "X-Sample-Auth"
+        private const val HTTP_BAD_GATEWAY = 502
         const val MAX_RELAY_ROUNDS = 6
         const val MAX_LOGCAT_CHUNK_BYTES = 4_000
         const val SET_GUIDANCE_AUDIO_MODE_TOOL = "setGuidanceAudioMode"
         const val STOP_NAVIGATION_TOOL = "stopNavigation"
+        const val ERROR_NOT_CONFIRMED = "NOT_CONFIRMED"
 
         const val STATUS_NEEDS_TOOL_RESULTS = "NEEDS_TOOL_RESULTS"
         const val STATUS_DONE = "DONE"
         const val STATUS_ERROR = "ERROR"
 
-        const val TOOLS_UNAVAILABLE_FALLBACK = "Navigation assistant tools are currently unavailable."
         const val SERVER_UNREACHABLE_FALLBACK = "I can't reach the assistant server right now."
         const val TIMEOUT_FALLBACK = "The assistant server took too long to respond."
         const val UNFINISHED_FALLBACK = "Sorry, I couldn't finish that."

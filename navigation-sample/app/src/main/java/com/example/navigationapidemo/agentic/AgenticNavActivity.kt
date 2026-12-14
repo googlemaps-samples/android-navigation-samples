@@ -31,6 +31,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -55,6 +56,7 @@ import com.google.android.gms.maps.GoogleMap
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.Marker
 import com.google.android.gms.maps.model.MarkerOptions
+import com.google.android.libraries.navigation.CustomControlPosition
 import com.google.android.libraries.navigation.NavigationApi
 import com.google.android.libraries.navigation.NavigationApi.NavigatorListener
 import com.google.android.libraries.navigation.NavigationView
@@ -62,12 +64,19 @@ import com.google.android.libraries.navigation.Navigator
 import com.google.android.libraries.navigation.Navigator.RouteStatus
 import com.google.android.libraries.navigation.SimulationOptions
 import com.google.android.libraries.navigation.Waypoint
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 
 /**
- * Reference Agentic Navigation SDK (v8.2.0) voice copilot activity using Android Views.
+ * Reference Navigation SDK Agentic Capabilities (Experimental) voice assistant activity using
+ * Android Views.
  *
  * Holds zero LLM API keys: exchanges JSON turns with `:server` and executes NavSDK tools locally
  * through [NavSdkToolBridge].
@@ -78,7 +87,8 @@ class AgenticNavActivity : AppCompatActivity() {
     private lateinit var topControlsRow: LinearLayout
     private lateinit var serverStatusView: TextView
     private lateinit var startDemoRouteButton: Button
-    private lateinit var answerBanner: LinearLayout
+    private lateinit var micControlView: View
+    private lateinit var answerFooterView: View
     private lateinit var openTranscriptButton: TextView
     private lateinit var dismissBannerButton: TextView
     private lateinit var answerTextView: TextView
@@ -88,6 +98,9 @@ class AgenticNavActivity : AppCompatActivity() {
     private lateinit var sourcesContainer: LinearLayout
     private lateinit var transcriptPillButton: TextView
     private lateinit var assistantButton: VoiceAssistantButton
+    private lateinit var stopConfirmOverlay: View
+    private lateinit var stopConfirmCancelButton: Button
+    private lateinit var stopConfirmAcceptButton: Button
     private lateinit var transcriptOverlay: View
     private lateinit var transcriptScrim: View
     private lateinit var transcriptCloseButton: TextView
@@ -103,17 +116,27 @@ class AgenticNavActivity : AppCompatActivity() {
     private var googleMap: GoogleMap? = null
     private var originMarker: Marker? = null
     private var wasGuidanceRunning: Boolean = false
+    private var hasArrivedCurrentRoute: Boolean = false
     private var arrivalListener: Navigator.ArrivalListener? = null
+    private var isMicControlAttached: Boolean = false
+    private var isAnswerFooterAttached: Boolean = false
+    private var isAnswerCardVisible: Boolean = false
+    private var pendingStopConfirmContinuation: CancellableContinuation<Boolean>? = null
+    private var stopConfirmCountdownJob: Job? = null
     // In-memory-only session transcript (never persisted to disk, SharedPreferences, or Bundle).
     private val transcriptStore = AgentTranscriptStore()
     private var pendingTurnForBanner: AgentTranscriptTurn? = null
     private var compactSourcesExpanded: Boolean = false
     private var debugAskReceiver: BroadcastReceiver? = null
 
-    private val transcriptBackCallback =
+    private val overlayBackCallback =
         object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {
-                closeTranscriptOverlay()
+                if (stopConfirmOverlay.visibility == View.VISIBLE) {
+                    resolveStopNavigationConfirmation(false)
+                } else if (transcriptOverlay.visibility == View.VISIBLE) {
+                    closeTranscriptOverlay()
+                }
             }
         }
 
@@ -133,22 +156,15 @@ class AgenticNavActivity : AppCompatActivity() {
 
         enableFullScreenMode()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onBackPressedDispatcher.addCallback(this, transcriptBackCallback)
+        onBackPressedDispatcher.addCallback(this, overlayBackCallback)
 
         navView = findViewById(R.id.agentic_navigation_view)
         topControlsRow = findViewById(R.id.agentic_top_controls_row)
         serverStatusView = findViewById(R.id.agentic_server_status)
         startDemoRouteButton = findViewById(R.id.agentic_start_demo_route)
-        answerBanner = findViewById(R.id.agentic_answer_banner)
-        openTranscriptButton = findViewById(R.id.agentic_open_transcript_button)
-        dismissBannerButton = findViewById(R.id.agentic_dismiss_banner_button)
-        answerTextView = findViewById(R.id.agentic_answer_text)
-        metaTextView = findViewById(R.id.agentic_meta_text)
-        groundingDisclosureView = findViewById(R.id.agentic_grounding_disclosure)
-        sourcesToggleView = findViewById(R.id.agentic_sources_toggle)
-        sourcesContainer = findViewById(R.id.agentic_sources_container)
-        transcriptPillButton = findViewById(R.id.agentic_transcript_pill_button)
-        assistantButton = findViewById(R.id.agentic_voice_button)
+        stopConfirmOverlay = findViewById(R.id.agentic_stop_confirm_overlay)
+        stopConfirmCancelButton = findViewById(R.id.agentic_stop_confirm_cancel)
+        stopConfirmAcceptButton = findViewById(R.id.agentic_stop_confirm_accept)
         transcriptOverlay = findViewById(R.id.agentic_transcript_overlay)
         transcriptScrim = findViewById(R.id.agentic_transcript_scrim)
         transcriptCloseButton = findViewById(R.id.agentic_transcript_close_button)
@@ -156,8 +172,23 @@ class AgenticNavActivity : AppCompatActivity() {
         transcriptEmptyView = findViewById(R.id.agentic_transcript_empty)
         transcriptScrollView = findViewById(R.id.agentic_transcript_scroll)
         transcriptListContainer = findViewById(R.id.agentic_transcript_list)
+
+        val inflater = LayoutInflater.from(this)
+        micControlView = inflater.inflate(R.layout.view_agentic_mic_control, navView, false)
+        assistantButton = micControlView.findViewById(R.id.agentic_voice_button)
+        transcriptPillButton = micControlView.findViewById(R.id.agentic_transcript_pill_button)
+
+        answerFooterView = inflater.inflate(R.layout.view_agentic_answer_footer, navView, false)
+        openTranscriptButton = answerFooterView.findViewById(R.id.agentic_open_transcript_button)
+        dismissBannerButton = answerFooterView.findViewById(R.id.agentic_dismiss_banner_button)
+        answerTextView = answerFooterView.findViewById(R.id.agentic_answer_text)
+        metaTextView = answerFooterView.findViewById(R.id.agentic_meta_text)
+        groundingDisclosureView =
+            answerFooterView.findViewById(R.id.agentic_grounding_disclosure)
+        sourcesToggleView = answerFooterView.findViewById(R.id.agentic_sources_toggle)
+        sourcesContainer = answerFooterView.findViewById(R.id.agentic_sources_container)
+
         applyDisplayCutoutInsets(
-            bottomControlsContainer = findViewById(R.id.agentic_bottom_controls_container),
             transcriptSheet = findViewById(R.id.agentic_transcript_sheet),
         )
 
@@ -174,14 +205,19 @@ class AgenticNavActivity : AppCompatActivity() {
         agentClient =
             RemoteAgentClient(
                 serverBaseUrl = BuildConfig.AGENT_SERVER_URL,
-                serverSecret = BuildConfig.AGENT_SERVER_SECRET,
                 toolBridge = NavSdkToolBridge(),
                 nextStopProvider = { RemoteAgentClient.nextStopFromNavigator(navigator) },
+                confirmStopNavigation = { requestStopNavigationConfirmation() },
                 onGuidanceAudioChanged = { mode, volume ->
                     runOnUiThread { voiceController.syncGuidanceAudioSettings(mode, volume) }
                 },
                 onNavigationStopped = {
                     runOnUiThread { updateAssistantVisibility() }
+                },
+                onPartnerAction = { action ->
+                    if (action.tool == COMPLETE_TRIP_TOOL) {
+                        runOnUiThread { resetDemoScreenAfterTripCompleted() }
+                    }
                 },
             )
 
@@ -243,14 +279,17 @@ class AgenticNavActivity : AppCompatActivity() {
     private fun setupDemoControls() {
         startDemoRouteButton.setOnClickListener { startDemoRoute() }
         serverStatusView.setOnClickListener { refreshServerHealth() }
-        dismissBannerButton.setOnClickListener {
-            answerBanner.visibility = View.GONE
-            updateTranscriptEntryPoints()
-        }
+        dismissBannerButton.setOnClickListener { hideCompanionCard() }
         openTranscriptButton.setOnClickListener { openTranscriptOverlay() }
         transcriptPillButton.setOnClickListener { openTranscriptOverlay() }
         transcriptScrim.setOnClickListener { closeTranscriptOverlay() }
         transcriptCloseButton.setOnClickListener { closeTranscriptOverlay() }
+        stopConfirmOverlay.setOnClickListener { resolveStopNavigationConfirmation(false) }
+        findViewById<View>(R.id.agentic_stop_confirm_card).setOnClickListener {
+            // Keep taps on the confirmation card from dismissing via the scrim.
+        }
+        stopConfirmCancelButton.setOnClickListener { resolveStopNavigationConfirmation(false) }
+        stopConfirmAcceptButton.setOnClickListener { resolveStopNavigationConfirmation(true) }
         sourcesToggleView.setOnClickListener {
             val sourceCount = transcriptStore.latestTurn()?.groundingSources?.size ?: 0
             if (sourceCount > 0) {
@@ -276,7 +315,9 @@ class AgenticNavActivity : AppCompatActivity() {
             object : NavigatorListener {
                 override fun onNavigatorReady(nav: Navigator) {
                     if (isDestroyed || isFinishing) {
-                        clearNavigationSession(nav)
+                        if (!isChangingConfigurations) {
+                            clearNavigationSession(nav)
+                        }
                         return
                     }
                     navigator = nav
@@ -284,10 +325,24 @@ class AgenticNavActivity : AppCompatActivity() {
                     voiceController.attachNavigator(nav)
 
                     arrivalListener =
-                        Navigator.ArrivalListener {
-                            showToast(getString(R.string.assistant_arrived_toast))
+                        Navigator.ArrivalListener { arrivalEvent ->
+                            if (nav.isGuidanceRunning && !hasArrivedCurrentRoute) {
+                                hasArrivedCurrentRoute = true
+                                val arrivalPoint =
+                                    nav.currentRouteSegment?.destinationLatLng
+                                        ?: arrivalEvent.waypoint?.position
+                                        ?: DEMO_DESTINATION_MV
+                                // Pin the simulator at the arrival point (without pausing it) so
+                                // NavSDK waits at the destination instead of falling back to real
+                                // GPS or showing "Searching for GPS".
+                                nav.simulator?.setUserLocation(arrivalPoint)
+                                showToast(getString(R.string.assistant_arrived_toast))
+                            }
                         }
                     nav.addArrivalListener(arrivalListener)
+                    if (!nav.isGuidanceRunning) {
+                        nav.simulator?.setUserLocation(DEMO_ORIGIN_MV)
+                    }
                     updateAssistantVisibility()
                 }
 
@@ -318,6 +373,9 @@ class AgenticNavActivity : AppCompatActivity() {
         // Teleport simulator to Mountain View and route to Googleplex (1600 Amphitheatre Pkwy)
         // using a single-stop LatLng waypoint (not Place ID, so waypointSide populates even for
         // non-US testers).
+        nav.stopGuidance()
+        nav.clearDestinations()
+        nav.simulator?.resume()
         nav.simulator?.setUserLocation(DEMO_ORIGIN_MV)
         val destination =
             Waypoint.builder()
@@ -335,6 +393,7 @@ class AgenticNavActivity : AppCompatActivity() {
                     nav.setAudioGuidanceSettings(defaultSettings)
                     voiceController.syncGuidanceAudioSettings("NORMAL", "NORMAL")
 
+                    hasArrivedCurrentRoute = false
                     nav.simulator?.simulateLocationsAlongExistingRoute(
                         SimulationOptions().speedMultiplier(5f)
                     )
@@ -369,6 +428,7 @@ class AgenticNavActivity : AppCompatActivity() {
         val showButton =
             guidanceRunning || voiceController.state != VoiceAssistantController.State.IDLE
         assistantButton.visibility = if (showButton) View.VISIBLE else View.GONE
+        syncMicCustomControl()
 
         if (wasGuidanceRunning && !guidanceRunning) {
             wasGuidanceRunning = false
@@ -378,8 +438,64 @@ class AgenticNavActivity : AppCompatActivity() {
         }
     }
 
+    private fun syncMicCustomControl() {
+        val shouldAttach =
+            assistantButton.visibility == View.VISIBLE ||
+                transcriptPillButton.visibility == View.VISIBLE
+        if (shouldAttach && !isMicControlAttached) {
+            (micControlView.parent as? ViewGroup)?.removeView(micControlView)
+            navView.setCustomControl(micControlView, CustomControlPosition.BOTTOM_START_BELOW)
+            isMicControlAttached = true
+        } else if (!shouldAttach && isMicControlAttached) {
+            navView.setCustomControl(null, CustomControlPosition.BOTTOM_START_BELOW)
+            isMicControlAttached = false
+        }
+    }
+
+    private fun attachAnswerFooter() {
+        isAnswerCardVisible = true
+        if (!isAnswerFooterAttached) {
+            (answerFooterView.parent as? ViewGroup)?.removeView(answerFooterView)
+            navView.setCustomControl(answerFooterView, CustomControlPosition.FOOTER)
+            isAnswerFooterAttached = true
+        }
+    }
+
+    private fun hideCompanionCard() {
+        isAnswerCardVisible = false
+        if (isAnswerFooterAttached) {
+            navView.setCustomControl(null, CustomControlPosition.FOOTER)
+            isAnswerFooterAttached = false
+        }
+        updateTranscriptEntryPoints()
+    }
+
+    private fun detachCustomControls() {
+        if (isMicControlAttached) {
+            navView.setCustomControl(null, CustomControlPosition.BOTTOM_START_BELOW)
+            isMicControlAttached = false
+        }
+        if (isAnswerFooterAttached) {
+            navView.setCustomControl(null, CustomControlPosition.FOOTER)
+            isAnswerFooterAttached = false
+        }
+        isAnswerCardVisible = false
+    }
+
+    private fun resetDemoScreenAfterTripCompleted() {
+        if (isDestroyed || isFinishing) return
+        navigator?.let { nav ->
+            nav.stopGuidance()
+            nav.clearDestinations()
+        }
+        wasGuidanceRunning = false
+        hasArrivedCurrentRoute = false
+        resetToInitialPosition()
+        updateAssistantVisibility()
+    }
+
     private fun resetToInitialPosition() {
-        navigator?.simulator?.pause()
+        navigator?.simulator?.resume()
         navigator?.simulator?.setUserLocation(DEMO_ORIGIN_MV)
         showInitialPositionOnMap(animate = true)
     }
@@ -449,7 +565,7 @@ class AgenticNavActivity : AppCompatActivity() {
             sourcesContainer.visibility = View.GONE
         }
 
-        answerBanner.visibility = View.VISIBLE
+        attachAnswerFooter()
         updateTranscriptEntryPoints()
     }
 
@@ -469,29 +585,92 @@ class AgenticNavActivity : AppCompatActivity() {
         if (count <= 0) {
             openTranscriptButton.visibility = View.GONE
             transcriptPillButton.visibility = View.GONE
+            syncMicCustomControl()
             return
         }
         val label = getString(R.string.assistant_transcript_button_fmt, count)
         openTranscriptButton.text = label
         openTranscriptButton.visibility = View.VISIBLE
         transcriptPillButton.text = label
-        val showPill =
-            answerBanner.visibility != View.VISIBLE && transcriptOverlay.visibility != View.VISIBLE
+        val showPill = !isAnswerCardVisible && transcriptOverlay.visibility != View.VISIBLE
         transcriptPillButton.visibility = if (showPill) View.VISIBLE else View.GONE
+        syncMicCustomControl()
     }
 
     private fun openTranscriptOverlay() {
         renderTranscriptOverlay()
         transcriptOverlay.visibility = View.VISIBLE
-        transcriptBackCallback.isEnabled = true
+        updateOverlayBackCallback()
         updateTranscriptEntryPoints()
         transcriptScrollView.post { transcriptScrollView.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun closeTranscriptOverlay() {
         transcriptOverlay.visibility = View.GONE
-        transcriptBackCallback.isEnabled = false
+        updateOverlayBackCallback()
         updateTranscriptEntryPoints()
+    }
+
+    private fun updateOverlayBackCallback() {
+        overlayBackCallback.isEnabled =
+            stopConfirmOverlay.visibility == View.VISIBLE ||
+                transcriptOverlay.visibility == View.VISIBLE
+    }
+
+    private suspend fun requestStopNavigationConfirmation(): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            if (isDestroyed || isFinishing) {
+                return@withContext false
+            }
+            resolveStopNavigationConfirmation(false)
+            suspendCancellableCoroutine { continuation ->
+                pendingStopConfirmContinuation = continuation
+                stopConfirmCancelButton.text =
+                    getString(
+                        R.string.assistant_stop_nav_confirm_cancel_fmt,
+                        STOP_CONFIRM_TIMEOUT_SECONDS,
+                    )
+                stopConfirmOverlay.visibility = View.VISIBLE
+                updateOverlayBackCallback()
+
+                stopConfirmCountdownJob =
+                    lifecycleScope.launch {
+                        for (remaining in STOP_CONFIRM_TIMEOUT_SECONDS downTo 1) {
+                            stopConfirmCancelButton.text =
+                                getString(
+                                    R.string.assistant_stop_nav_confirm_cancel_fmt,
+                                    remaining,
+                                )
+                            delay(1_000L)
+                        }
+                        resolveStopNavigationConfirmation(false)
+                    }
+
+                continuation.invokeOnCancellation {
+                    runOnUiThread {
+                        if (pendingStopConfirmContinuation === continuation) {
+                            clearStopConfirmUi()
+                            pendingStopConfirmContinuation = null
+                        }
+                    }
+                }
+            }
+        }
+
+    private fun resolveStopNavigationConfirmation(confirmed: Boolean) {
+        clearStopConfirmUi()
+        val continuation = pendingStopConfirmContinuation
+        pendingStopConfirmContinuation = null
+        if (continuation?.isActive == true) {
+            continuation.resume(confirmed)
+        }
+    }
+
+    private fun clearStopConfirmUi() {
+        stopConfirmCountdownJob?.cancel()
+        stopConfirmCountdownJob = null
+        stopConfirmOverlay.visibility = View.GONE
+        updateOverlayBackCallback()
     }
 
     private fun renderTranscriptOverlay() {
@@ -619,7 +798,7 @@ class AgenticNavActivity : AppCompatActivity() {
         sourcesContainer.visibility = View.GONE
         groundingDisclosureView.visibility = View.GONE
         sourcesToggleView.visibility = View.GONE
-        answerBanner.visibility = View.GONE
+        hideCompanionCard()
         transcriptListContainer.removeAllViews()
         closeTranscriptOverlay()
     }
@@ -678,18 +857,12 @@ class AgenticNavActivity : AppCompatActivity() {
     }
 
     private fun applyDisplayCutoutInsets(
-        bottomControlsContainer: View,
         transcriptSheet: View,
     ) {
         val topLeft = topControlsRow.paddingLeft
         val topTop = topControlsRow.paddingTop
         val topRight = topControlsRow.paddingRight
         val topBottom = topControlsRow.paddingBottom
-
-        val bottomLeft = bottomControlsContainer.paddingLeft
-        val bottomTop = bottomControlsContainer.paddingTop
-        val bottomRight = bottomControlsContainer.paddingRight
-        val bottomBottom = bottomControlsContainer.paddingBottom
 
         val sheetLeft = transcriptSheet.paddingLeft
         val sheetTop = transcriptSheet.paddingTop
@@ -704,12 +877,6 @@ class AgenticNavActivity : AppCompatActivity() {
                 topTop + cutout.top,
                 topRight + cutout.right,
                 topBottom,
-            )
-            bottomControlsContainer.setPadding(
-                bottomLeft + cutout.left,
-                bottomTop,
-                bottomRight + cutout.right,
-                bottomBottom + cutout.bottom,
             )
             transcriptSheet.setPadding(
                 sheetLeft + cutout.left,
@@ -767,18 +934,28 @@ class AgenticNavActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        resolveStopNavigationConfirmation(false)
         unregisterDebugAskReceiver()
         lifecycle.removeObserver(voiceController)
         voiceController.destroy()
         assistantButton.cleanup()
         resetSessionTranscript()
+        assistantButton.visibility = View.GONE
+        transcriptPillButton.visibility = View.GONE
+        detachCustomControls()
 
         originMarker?.remove()
         originMarker = null
         googleMap?.clear()
         googleMap = null
 
-        navigator?.let { clearNavigationSession(it) }
+        navigator?.let { nav ->
+            arrivalListener?.let { nav.removeArrivalListener(it) }
+            arrivalListener = null
+            if (!isChangingConfigurations) {
+                clearNavigationSession(nav)
+            }
+        }
         navigator = null
 
         navView.onDestroy()
@@ -793,7 +970,9 @@ class AgenticNavActivity : AppCompatActivity() {
         const val ACTION_ASK_AGENT = "com.example.navigationapidemo.ACTION_ASK_AGENT"
         const val EXTRA_QUERY = "query"
 
+        private const val COMPLETE_TRIP_TOOL = "completeTrip"
         private const val GUIDANCE_POLL_INTERVAL_MILLIS = 5_000L
+        private const val STOP_CONFIRM_TIMEOUT_SECONDS = 8
         private const val INITIAL_CAMERA_ZOOM = 15f
         // Mountain View demo route -> Googleplex (1600 Amphitheatre Pkwy, Mountain View).
         private val DEMO_ORIGIN_MV = LatLng(37.397414, -122.023882)

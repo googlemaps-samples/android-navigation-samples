@@ -49,22 +49,31 @@ class RemoteAgentClientTest {
         )
 
     @Test
-    fun killSwitchFastFailsWhenDescriptorsEmptyWithoutCallingServer() = runTest {
-        var httpCalls = 0
+    fun emptyDescriptorsDegradeGracefullyAndStillCallServerWithEmptyClientTools() = runTest {
+        val startPayloads = mutableListOf<ChatStartPayload>()
         val transport =
             object : HttpTransport {
-                override suspend fun get(url: String, headers: Map<String, String>): HttpResponseData {
-                    httpCalls++
-                    error("Should not call server")
-                }
+                override suspend fun get(url: String, headers: Map<String, String>): HttpResponseData =
+                    HttpResponseData(200, "")
 
                 override suspend fun postJson(
                     url: String,
                     headers: Map<String, String>,
                     jsonBody: String,
                 ): HttpResponseData {
-                    httpCalls++
-                    error("Should not call server")
+                    startPayloads.add(AgentProtocolJson.decodeFromString<ChatStartPayload>(jsonBody))
+                    return HttpResponseData(
+                        200,
+                        AgentProtocolJson.encodeToString(
+                            ChatTurnPayload(
+                                sessionId = "s-degraded",
+                                round = 0,
+                                status = RemoteAgentClient.STATUS_DONE,
+                                outcome = "ANSWERED",
+                                answer = "The gate code is one two three four.",
+                            )
+                        ),
+                    )
                 }
             }
         val bridge = FakeNavToolBridge(descriptors = emptyList())
@@ -73,17 +82,239 @@ class RemoteAgentClientTest {
                 serverBaseUrl = "http://10.0.2.2:8080",
                 toolBridge = bridge,
                 httpTransport = transport,
+                requestIdProvider = { "req-degraded-1" },
                 logSink = {},
             )
 
-        val answer = client.ask("How far is my stop?")
+        val answer = client.ask("What is the gate code?")
 
-        assertEquals(RemoteAgentClient.TOOLS_UNAVAILABLE_FALLBACK, answer)
-        assertEquals(0, httpCalls)
+        assertEquals("The gate code is one two three four.", answer)
+        assertEquals(1, startPayloads.size)
+        assertEquals("req-degraded-1", startPayloads[0].requestId)
+        assertTrue(startPayloads[0].clientTools.isEmpty())
     }
 
     @Test
-    fun uploadsDescriptorsLocaleTimeZoneNextStopAuthHeaderAndRelaysMultiRoundWithRetry() = runTest {
+    fun stopNavigationRequiresExplicitDriverConfirmationBeforeExecuting() = runTest {
+        // Case 1: Driver cancels / confirmation times out -> NOT_CONFIRMED returned, bridge never called.
+        val declinedResults = mutableListOf<ChatToolResultsPayload>()
+        var stopNotifiedWhenDeclined = false
+        val declinedBridge =
+            FakeNavToolBridge(
+                descriptors = sampleDescriptors,
+                outcomes = mapOf("stopNavigation" to NavToolOutcome.Success("""{"stopped":true}""")),
+            )
+        val declinedClient =
+            RemoteAgentClient(
+                serverBaseUrl = "http://10.0.2.2:8080",
+                toolBridge = declinedBridge,
+                httpTransport =
+                    object : HttpTransport {
+                        override suspend fun get(url: String, headers: Map<String, String>) =
+                            HttpResponseData(200, "")
+
+                        override suspend fun postJson(
+                            url: String,
+                            headers: Map<String, String>,
+                            jsonBody: String,
+                        ): HttpResponseData {
+                            return if (url.endsWith("/api/chat/start")) {
+                                HttpResponseData(
+                                    200,
+                                    AgentProtocolJson.encodeToString(
+                                        ChatTurnPayload(
+                                            sessionId = "s-stop-1",
+                                            round = 1,
+                                            status = RemoteAgentClient.STATUS_NEEDS_TOOL_RESULTS,
+                                            toolCalls = listOf(ToolCallPayload("c-stop", "stopNavigation")),
+                                        )
+                                    ),
+                                )
+                            } else {
+                                declinedResults.add(AgentProtocolJson.decodeFromString(jsonBody))
+                                HttpResponseData(
+                                    200,
+                                    AgentProtocolJson.encodeToString(
+                                        ChatTurnPayload(
+                                            sessionId = "s-stop-1",
+                                            round = 1,
+                                            status = RemoteAgentClient.STATUS_DONE,
+                                            outcome = "ANSWERED",
+                                            answer = "Okay, continuing navigation.",
+                                        )
+                                    ),
+                                )
+                            }
+                        }
+                    },
+                confirmStopNavigation = { false },
+                onNavigationStopped = { stopNotifiedWhenDeclined = true },
+                logSink = {},
+            )
+
+        assertEquals("Okay, continuing navigation.", declinedClient.ask("Stop navigation"))
+        assertTrue(declinedBridge.executedTools.isEmpty())
+        assertFalse(stopNotifiedWhenDeclined)
+        assertEquals(1, declinedResults.size)
+        assertEquals(
+            RemoteAgentClient.ERROR_NOT_CONFIRMED,
+            declinedResults[0].results[0].errorCode,
+        )
+
+        // Case 2: Driver confirms -> bridge executes stopNavigation and notifies listener.
+        var stopNotifiedWhenConfirmed = false
+        val confirmedBridge =
+            FakeNavToolBridge(
+                descriptors = sampleDescriptors,
+                outcomes = mapOf("stopNavigation" to NavToolOutcome.Success("""{"stopped":true}""")),
+            )
+        val confirmedClient =
+            RemoteAgentClient(
+                serverBaseUrl = "http://10.0.2.2:8080",
+                toolBridge = confirmedBridge,
+                httpTransport =
+                    object : HttpTransport {
+                        override suspend fun get(url: String, headers: Map<String, String>) =
+                            HttpResponseData(200, "")
+
+                        override suspend fun postJson(
+                            url: String,
+                            headers: Map<String, String>,
+                            jsonBody: String,
+                        ): HttpResponseData {
+                            return if (url.endsWith("/api/chat/start")) {
+                                HttpResponseData(
+                                    200,
+                                    AgentProtocolJson.encodeToString(
+                                        ChatTurnPayload(
+                                            sessionId = "s-stop-2",
+                                            round = 1,
+                                            status = RemoteAgentClient.STATUS_NEEDS_TOOL_RESULTS,
+                                            toolCalls = listOf(ToolCallPayload("c-stop", "stopNavigation")),
+                                        )
+                                    ),
+                                )
+                            } else {
+                                HttpResponseData(
+                                    200,
+                                    AgentProtocolJson.encodeToString(
+                                        ChatTurnPayload(
+                                            sessionId = "s-stop-2",
+                                            round = 1,
+                                            status = RemoteAgentClient.STATUS_DONE,
+                                            outcome = "ANSWERED",
+                                            answer = "Navigation stopped.",
+                                        )
+                                    ),
+                                )
+                            }
+                        }
+                    },
+                confirmStopNavigation = { true },
+                onNavigationStopped = { stopNotifiedWhenConfirmed = true },
+                logSink = {},
+            )
+
+        assertEquals("Navigation stopped.", confirmedClient.ask("Stop navigation"))
+        assertEquals(listOf("stopNavigation"), confirmedBridge.executedTools)
+        assertTrue(stopNotifiedWhenConfirmed)
+    }
+
+    @Test
+    fun retriesOnceOn502BadGatewayForStartAndToolResultsWithSameRequestId() = runTest {
+        val startRequestIds = mutableListOf<String?>()
+        var startAttempts = 0
+        var toolResultsAttempts = 0
+        val bridge =
+            FakeNavToolBridge(
+                descriptors = sampleDescriptors,
+                outcomes =
+                    mapOf(
+                        "getLiveHeadingAndDistance" to
+                            NavToolOutcome.Success("""{"remainingMeters":120}""")
+                    ),
+            )
+        val client =
+            RemoteAgentClient(
+                serverBaseUrl = "http://10.0.2.2:8080",
+                toolBridge = bridge,
+                requestIdProvider = { "req-retry-502" },
+                httpTransport =
+                    object : HttpTransport {
+                        override suspend fun get(url: String, headers: Map<String, String>) =
+                            HttpResponseData(200, "")
+
+                        override suspend fun postJson(
+                            url: String,
+                            headers: Map<String, String>,
+                            jsonBody: String,
+                        ): HttpResponseData {
+                            return if (url.endsWith("/api/chat/start")) {
+                                startAttempts++
+                                val start = AgentProtocolJson.decodeFromString<ChatStartPayload>(jsonBody)
+                                startRequestIds.add(start.requestId)
+                                if (startAttempts == 1) {
+                                    HttpResponseData(
+                                        502,
+                                        """{"status":"ERROR","errorCode":"MODEL_ERROR"}""",
+                                    )
+                                } else {
+                                    HttpResponseData(
+                                        200,
+                                        AgentProtocolJson.encodeToString(
+                                            ChatTurnPayload(
+                                                sessionId = "s-502",
+                                                round = 1,
+                                                status = RemoteAgentClient.STATUS_NEEDS_TOOL_RESULTS,
+                                                toolCalls =
+                                                    listOf(
+                                                        ToolCallPayload(
+                                                            "c-1",
+                                                            "getLiveHeadingAndDistance",
+                                                        )
+                                                    ),
+                                            )
+                                        ),
+                                    )
+                                }
+                            } else {
+                                toolResultsAttempts++
+                                if (toolResultsAttempts == 1) {
+                                    HttpResponseData(
+                                        502,
+                                        """{"status":"ERROR","errorCode":"MODEL_ERROR"}""",
+                                    )
+                                } else {
+                                    HttpResponseData(
+                                        200,
+                                        AgentProtocolJson.encodeToString(
+                                            ChatTurnPayload(
+                                                sessionId = "s-502",
+                                                round = 1,
+                                                status = RemoteAgentClient.STATUS_DONE,
+                                                outcome = "ANSWERED",
+                                                answer = "You are 120 meters away.",
+                                                mapsGroundingFallback = true,
+                                            )
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                logSink = {},
+            )
+
+        val result = client.askTurn("How far am I?")
+        assertEquals("You are 120 meters away.", result.answer)
+        assertTrue(result.mapsGroundingFallback)
+        assertEquals(2, startAttempts)
+        assertEquals(listOf("req-retry-502", "req-retry-502"), startRequestIds)
+        assertEquals(2, toolResultsAttempts)
+    }
+
+    @Test
+    fun uploadsDescriptorsLocaleTimeZoneNextStopAndRelaysMultiRoundWithRetry() = runTest {
         val requests = mutableListOf<RecordedPost>()
         val loggedChunks = mutableListOf<String>()
         val partnerActions = mutableListOf<PartnerActionPayload>()
@@ -96,7 +327,7 @@ class RemoteAgentClientTest {
                 override suspend fun get(url: String, headers: Map<String, String>): HttpResponseData =
                     HttpResponseData(
                         200,
-                        """{"status":"ok","model":"gemini-2.5-flash","apiKeyConfigured":true,"authRequired":true}""",
+                        """{"status":"ok","model":"gemini-2.5-flash","apiKeyConfigured":true}""",
                     )
 
                 override suspend fun postJson(
@@ -218,7 +449,6 @@ class RemoteAgentClientTest {
         val client =
             RemoteAgentClient(
                 serverBaseUrl = "http://10.0.2.2:8080/",
-                serverSecret = "secret-xyz",
                 toolBridge = bridge,
                 httpTransport = transport,
                 nextStopProvider = { NextStopPayload("Tartine Bakery", 37.76145, -122.42411) },
@@ -232,7 +462,7 @@ class RemoteAgentClientTest {
 
         val health = client.checkHealth()
         assertEquals("gemini-2.5-flash", health?.model)
-        assertTrue(health?.authRequired == true)
+        assertTrue(health?.apiKeyConfigured == true)
 
         val answer = client.ask("Mute and check distance")
 
@@ -244,10 +474,9 @@ class RemoteAgentClientTest {
         assertEquals("Tartine Bakery", grounding.first().title)
         assertTrue(loggedChunks.any { it.startsWith("agent_trace ") })
 
-        // Verify start payload + X-Sample-Auth header.
+        // Verify start payload.
         val startReq = requests[0]
         assertEquals("http://10.0.2.2:8080/api/chat/start", startReq.url)
-        assertEquals("secret-xyz", startReq.headers[RemoteAgentClient.SAMPLE_AUTH_HEADER])
         val parsedStart = AgentProtocolJson.decodeFromString<ChatStartPayload>(startReq.body)
         assertEquals("en-US", parsedStart.locale)
         assertEquals("America/Los_Angeles", parsedStart.timeZone)
@@ -298,7 +527,6 @@ class RemoteAgentClientTest {
             listOf(
                 404 to "SESSION_EXPIRED",
                 503 to "API_KEY_MISSING",
-                401 to "UNAUTHORIZED",
                 502 to "MODEL_ERROR",
             )
         for ((httpStatus, code) in errorCodes) {
@@ -457,14 +685,18 @@ class RemoteAgentClientTest {
         private val descriptors: List<NavToolDescriptor>,
         private val outcomes: Map<String, NavToolOutcome> = emptyMap(),
     ) : NavToolBridge {
+        val executedTools = mutableListOf<String>()
+
         override fun getToolDescriptors(): List<NavToolDescriptor> = descriptors
 
-        override suspend fun execute(toolName: String, argumentsJson: String): NavToolOutcome =
-            outcomes[toolName]
+        override suspend fun execute(toolName: String, argumentsJson: String): NavToolOutcome {
+            executedTools.add(toolName)
+            return outcomes[toolName]
                 ?: NavToolOutcome.Failure(
                     ToolErrorCode.UNSUPPORTED_TOOL.name,
                     "Unsupported navigation tool: $toolName",
                 )
+        }
     }
 }
 

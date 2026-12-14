@@ -31,15 +31,12 @@ import io.ktor.server.netty.Netty
 import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.request.ContentTransformationException
-import io.ktor.server.request.header
 import io.ktor.server.request.receive
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
@@ -47,16 +44,26 @@ import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("AgentServer")
 
-const val SAMPLE_AUTH_HEADER = "X-Sample-Auth"
-
 fun main() {
     val config = ServerConfig.fromEnv()
     val host = System.getenv("HOST")?.trim()?.takeIf { it.isNotEmpty() } ?: "127.0.0.1"
-    val gateway = config.geminiApiKey?.let { GeminiModelGateway(it, config.apiVersion) }
+    val gateway =
+        config.geminiApiKey?.let {
+            GeminiModelGateway(
+                apiKey = it,
+                apiVersion = config.apiVersion,
+                logConversationContent = config.logConversationContent,
+            )
+        }
     val sessionStore = SessionStore()
     val orchestrator = AgentOrchestrator(config, gateway, sessionStore)
 
-    logger.info("Starting Agentic Navigation sample server on {}:{} ({})", host, config.port, config)
+    logger.info(
+        "Starting Navigation SDK Agentic Capabilities sample server on {}:{} ({})",
+        host,
+        config.port,
+        config,
+    )
     embeddedServer(Netty, port = config.port, host = host) {
         monitor.subscribe(ApplicationStopped) { gateway?.close() }
         agentServerModule(config, orchestrator)
@@ -72,8 +79,9 @@ fun Application.agentServerModule(
     }
 
     // Security headers on every HTTP response.
-    // Production note: For production deployments, add per-client rate limiting, replace the
-    // optional shared secret with per-user OAuth/JWT + Firebase App Check, and deploy behind HTTPS.
+    // Production note: This sample binds to 127.0.0.1 for local development only. For production
+    // deployments, add per-user authentication (OAuth/JWT) + Firebase App Check, enforce
+    // per-client rate limiting, and deploy behind HTTPS.
     intercept(ApplicationCallPipeline.Plugins) {
         call.response.header("X-Content-Type-Options", "nosniff")
         call.response.header("X-Frame-Options", "DENY")
@@ -88,13 +96,11 @@ fun Application.agentServerModule(
                     status = "ok",
                     model = config.model,
                     apiKeyConfigured = config.apiKeyConfigured,
-                    authRequired = config.authRequired,
                 ),
             )
         }
 
         post("/api/chat/start") {
-            if (!call.verifyAuth(config)) return@post
             val request =
                 try {
                     call.receive<ChatStartRequest>()
@@ -111,7 +117,6 @@ fun Application.agentServerModule(
         }
 
         post("/api/chat/tool-results") {
-            if (!call.verifyAuth(config)) return@post
             val request =
                 try {
                     call.receive<ChatToolResultsRequest>()
@@ -129,26 +134,6 @@ fun Application.agentServerModule(
             }
         }
     }
-}
-
-private suspend fun ApplicationCall.verifyAuth(config: ServerConfig): Boolean {
-    val expected = config.agentServerSecret ?: return true
-    val provided = request.header(SAMPLE_AUTH_HEADER)
-    val matches =
-        provided != null &&
-            MessageDigest.isEqual(
-                provided.toByteArray(StandardCharsets.UTF_8),
-                expected.toByteArray(StandardCharsets.UTF_8),
-            )
-    if (!matches) {
-        respondError(
-            status = HttpStatusCode.Unauthorized,
-            errorCode = ServerErrorCode.UNAUTHORIZED,
-            message = "Unauthorized request.",
-        )
-        return false
-    }
-    return true
 }
 
 private suspend fun ApplicationCall.handleOrchestratorCall(

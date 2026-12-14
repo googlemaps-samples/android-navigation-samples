@@ -61,203 +61,75 @@
             android:textAllCaps="false" />
     </LinearLayout>
 
-    <!-- Bottom companion overlay card + floating push-to-talk button (start/left to avoid NavSDK's
-         right-side report/audio buttons), cleared above NavSDK's ETA bar -->
-    <LinearLayout
-        android:id="@+id/agentic_bottom_controls_container"
+    <!-- Driver confirmation prompt shown before executing irreversible stopNavigation -->
+    <FrameLayout
+        android:id="@+id/agentic_stop_confirm_overlay"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
-        android:clipChildren="false"
-        android:clipToPadding="false"
-        android:orientation="vertical"
-        android:paddingBottom="96dp">
+        android:layout_height="match_parent"
+        android:background="@color/assistant_sheet_scrim"
+        android:clickable="true"
+        android:elevation="14dp"
+        android:focusable="true"
+        android:visibility="gone">
 
-        <!-- Compact companion overlay card with verbatim reply, disclosure, 1-tap Sources & Transcript -->
         <LinearLayout
-            android:id="@+id/agentic_answer_banner"
+            android:id="@+id/agentic_stop_confirm_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="12dp"
-            android:layout_marginBottom="8dp"
+            android:layout_gravity="center"
+            android:layout_marginHorizontal="24dp"
             android:background="@drawable/bg_assistant_card"
-            android:elevation="6dp"
+            android:elevation="16dp"
             android:orientation="vertical"
-            android:paddingHorizontal="12dp"
-            android:paddingTop="8dp"
-            android:paddingBottom="10dp"
-            android:visibility="gone"
-            tools:visibility="visible">
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:text="@string/assistant_stop_nav_confirm_title"
+                android:textColor="@android:color/white"
+                android:textSize="16sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:fontFamily="sans-serif"
+                android:text="@string/assistant_stop_nav_confirm_body"
+                android:textColor="@color/assistant_disclosure_text"
+                android:textSize="13sp" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
+                android:layout_marginTop="14dp"
+                android:gravity="end"
                 android:orientation="horizontal">
 
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:fontFamily="sans-serif-medium"
-                    android:text="@string/assistant_card_title"
-                    android:textColor="@color/assistant_banner_meta"
-                    android:textSize="12sp" />
-
-                <TextView
-                    android:id="@+id/agentic_open_transcript_button"
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/agentic_stop_confirm_cancel"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:background="?attr/selectableItemBackground"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:fontFamily="sans-serif-medium"
-                    android:gravity="center_vertical"
-                    android:minHeight="36dp"
-                    android:paddingHorizontal="8dp"
+                    android:minHeight="48dp"
+                    android:textAllCaps="false"
                     android:textColor="@color/assistant_source_link"
-                    android:textSize="12sp"
-                    tools:text="Transcript (1)" />
+                    tools:text="Cancel (8s)" />
 
-                <TextView
-                    android:id="@+id/agentic_dismiss_banner_button"
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/agentic_stop_confirm_accept"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:clickable="true"
-                    android:contentDescription="@string/assistant_dismiss_card_cd"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:minWidth="36dp"
-                    android:minHeight="36dp"
-                    android:text="✕"
-                    android:textColor="@color/assistant_banner_meta"
-                    android:textSize="14sp"
-                    tools:ignore="HardcodedText" />
+                    android:layout_marginStart="8dp"
+                    android:minHeight="48dp"
+                    android:text="@string/assistant_stop_nav_confirm_action"
+                    android:textAllCaps="false"
+                    android:textColor="@android:color/white"
+                    app:backgroundTint="@color/assistant_listening" />
             </LinearLayout>
-
-            <androidx.constraintlayout.widget.ConstraintLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content">
-
-                <ScrollView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:fadeScrollbars="false"
-                    android:overScrollMode="ifContentScrolls"
-                    app:layout_constrainedHeight="true"
-                    app:layout_constraintBottom_toBottomOf="parent"
-                    app:layout_constraintEnd_toEndOf="parent"
-                    app:layout_constraintHeight_max="240dp"
-                    app:layout_constraintStart_toStartOf="parent"
-                    app:layout_constraintTop_toTopOf="parent">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:id="@+id/agentic_answer_text"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:fontFamily="sans-serif"
-                            android:textColor="@android:color/white"
-                            android:textSize="14sp"
-                            tools:text="The drop-off gate is 145 meters ahead on the right. Gate code is 1234." />
-
-                        <TextView
-                            android:id="@+id/agentic_meta_text"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:fontFamily="sans-serif"
-                            android:textColor="@color/assistant_banner_meta"
-                            android:textSize="12sp"
-                            android:visibility="gone"
-                            tools:text="Actions: Sent to Carlos."
-                            tools:visibility="visible" />
-
-                        <TextView
-                            android:id="@+id/agentic_grounding_disclosure"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:fontFamily="sans-serif"
-                            android:text="@string/assistant_maps_grounding_disclosure"
-                            android:textColor="@color/assistant_disclosure_text"
-                            android:textSize="12sp"
-                            android:visibility="gone"
-                            tools:visibility="visible" />
-
-                        <TextView
-                            android:id="@+id/agentic_sources_toggle"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            android:background="?attr/selectableItemBackground"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:fontFamily="sans-serif-medium"
-                            android:gravity="center_vertical"
-                            android:minHeight="40dp"
-                            android:paddingStart="0dp"
-                            android:paddingEnd="8dp"
-                            android:textColor="@color/assistant_source_link"
-                            android:textSize="13sp"
-                            android:visibility="gone"
-                            tools:text="Sources (2) ▾"
-                            tools:visibility="visible" />
-
-                        <LinearLayout
-                            android:id="@+id/agentic_sources_container"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="vertical"
-                            android:visibility="gone" />
-                    </LinearLayout>
-                </ScrollView>
-            </androidx.constraintlayout.widget.ConstraintLayout>
         </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="start"
-            android:layout_marginStart="16dp"
-            android:layout_marginBottom="8dp"
-            android:clipChildren="false"
-            android:clipToPadding="false"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <com.example.navigationapidemo.agentic.VoiceAssistantButton
-                android:id="@+id/agentic_voice_button"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:clipChildren="false"
-                android:clipToPadding="false"
-                android:visibility="gone" />
-
-            <TextView
-                android:id="@+id/agentic_transcript_pill_button"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:background="@drawable/bg_assistant_pill"
-                android:clickable="true"
-                android:elevation="4dp"
-                android:focusable="true"
-                android:fontFamily="sans-serif-medium"
-                android:gravity="center"
-                android:minHeight="40dp"
-                android:paddingHorizontal="14dp"
-                android:textColor="@android:color/white"
-                android:textSize="12sp"
-                android:visibility="gone"
-                tools:text="Transcript (2)" />
-        </LinearLayout>
-    </LinearLayout>
+    </FrameLayout>
 
     <!-- 1-tap expandable in-memory session transcript & Google Maps sources overlay -->
     <androidx.constraintlayout.widget.ConstraintLayout

@@ -33,7 +33,6 @@ data class AgentHealthStatus(
     val status: String = "",
     val model: String = "",
     val apiKeyConfigured: Boolean = false,
-    val authRequired: Boolean = false,
 )
 
 @Serializable
@@ -52,6 +51,7 @@ data class ClientToolPayload(
 
 @Serializable
 data class ChatStartPayload(
+    val requestId: String? = null,
     val query: String,
     val locale: String,
     val timeZone: String,
@@ -105,6 +105,7 @@ data class ChatTurnPayload(
     val answer: String? = null,
     val partnerActions: List<PartnerActionPayload>? = null,
     val groundingSources: List<GroundingSourcePayload> = emptyList(),
+    val mapsGroundingFallback: Boolean = false,
     val trace: JsonObject? = null,
     val errorCode: String? = null,
     val message: String? = null,

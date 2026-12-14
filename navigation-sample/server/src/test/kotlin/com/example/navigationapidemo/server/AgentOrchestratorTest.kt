@@ -54,33 +54,147 @@ class AgentOrchestratorTest {
             geminiApiKey = "test-key",
             model = "gemini-2.5-flash",
             enableMapsGrounding = true,
-            agentServerSecret = null,
         )
 
     @Test
-    fun emptyClientToolsKillSwitchFastFailsWithoutCallingModel() {
-        var modelCalls = 0
-        val gateway =
-            object : ModelGateway {
-                override fun generate(request: ModelTurnRequest): ModelTurnResponse {
-                    modelCalls++
-                    error("Should never be called when clientTools is empty")
-                }
-            }
-        val orchestrator = AgentOrchestrator(testConfig, gateway)
+    fun emptyClientToolsDegradesGracefullyWithPartnerToolsAndPromptNote() {
+        val modelContent =
+            modelFunctionCallContent(
+                FunctionCall.builder().id("fc-trip").name("getTripDetails").args(emptyMap()).build()
+            )
+        val fakeGateway =
+            ScriptedModelGateway(
+                listOf(
+                    ModelTurnResponse(
+                        rawModelContent = modelContent,
+                        functionCalls =
+                            listOf(
+                                ExtractedFunctionCall(
+                                    "fc-trip",
+                                    "fc-trip",
+                                    "getTripDetails",
+                                    JsonObject(emptyMap()),
+                                )
+                            ),
+                        text = null,
+                        groundingSources = emptyList(),
+                        mapsGroundingFallback = true,
+                    ),
+                    ModelTurnResponse(
+                        rawModelContent = modelTextContent("The gate code is one two three four."),
+                        functionCalls = emptyList(),
+                        text = "The gate code is one two three four.",
+                        groundingSources = emptyList(),
+                    ),
+                )
+            )
+        val orchestrator = AgentOrchestrator(testConfig, fakeGateway)
 
         val response =
             orchestrator.startTurn(
                 ChatStartRequest(
-                    query = "How far am I?",
+                    query = "What is the gate code?",
                     clientTools = emptyList(),
                 )
             )
 
-        assertEquals(0, modelCalls)
         assertEquals(TurnStatus.DONE, response.status)
-        assertEquals(TurnOutcome.NO_ANSWER, response.outcome)
-        assertTrue(response.answer.orEmpty().contains("unavailable", ignoreCase = true))
+        assertEquals(TurnOutcome.ANSWERED, response.outcome)
+        assertEquals("The gate code is one two three four.", response.answer)
+        assertTrue(response.mapsGroundingFallback)
+        assertEquals(2, fakeGateway.recordedRequests.size)
+        assertTrue(fakeGateway.recordedRequests[0].enableMapsGrounding)
+        assertTrue(!fakeGateway.recordedRequests[1].enableMapsGrounding)
+        assertEquals(PartnerTools.descriptors, fakeGateway.recordedRequests[0].toolDeclarations)
+        assertTrue(
+            fakeGateway.recordedRequests[0].systemInstruction.contains(
+                "temporarily unavailable",
+                ignoreCase = true,
+            )
+        )
+    }
+
+    @Test
+    fun startTurnValidatesClientToolsAndRequestBounds() {
+        val gateway = ScriptedModelGateway(emptyList())
+        val orchestrator = AgentOrchestrator(testConfig, gateway)
+
+        // Blank tool name
+        assertFailsWith<InvalidRequestException> {
+            orchestrator.startTurn(
+                ChatStartRequest(
+                    query = "Hi",
+                    clientTools = listOf(ClientToolDescriptor(" ", "desc", "{}")),
+                )
+            )
+        }
+
+        // Duplicate client tool name
+        assertFailsWith<InvalidRequestException> {
+            orchestrator.startTurn(
+                ChatStartRequest(
+                    query = "Hi",
+                    clientTools = listOf(sampleClientTools[0], sampleClientTools[0]),
+                )
+            )
+        }
+
+        // Collision with PartnerTools
+        assertFailsWith<InvalidRequestException> {
+            orchestrator.startTurn(
+                ChatStartRequest(
+                    query = "Hi",
+                    clientTools =
+                        listOf(
+                            ClientToolDescriptor(
+                                name = PartnerTools.GET_TRIP_DETAILS,
+                                description = "Spoofed partner tool",
+                                parameterSchemaJson = """{"type":"object","properties":{}}""",
+                            )
+                        ),
+                )
+            )
+        }
+
+        // Malformed parameterSchemaJson -> InvalidRequestException (HTTP 400), not 500
+        assertFailsWith<InvalidRequestException> {
+            orchestrator.startTurn(
+                ChatStartRequest(
+                    query = "Hi",
+                    clientTools =
+                        listOf(
+                            ClientToolDescriptor(
+                                name = "customTool",
+                                description = "Broken schema",
+                                parameterSchemaJson = "{not valid json",
+                            )
+                        ),
+                )
+            )
+        }
+
+        // Oversized query
+        assertFailsWith<InvalidRequestException> {
+            orchestrator.startTurn(
+                ChatStartRequest(
+                    query = "a".repeat(AgentOrchestrator.MAX_QUERY_LENGTH + 1),
+                    clientTools = sampleClientTools,
+                )
+            )
+        }
+
+        // Too many client tools
+        val tooManyTools =
+            (1..(AgentOrchestrator.MAX_CLIENT_TOOLS + 1)).map { index ->
+                ClientToolDescriptor(
+                    name = "tool_$index",
+                    description = "desc",
+                    parameterSchemaJson = """{"type":"object","properties":{}}""",
+                )
+            }
+        assertFailsWith<InvalidRequestException> {
+            orchestrator.startTurn(ChatStartRequest(query = "Hi", clientTools = tooManyTools))
+        }
     }
 
     @Test
@@ -119,7 +233,7 @@ class AgentOrchestratorTest {
     }
 
     @Test
-    fun mixedRoundRunsReadOnlyImmediatelyHoldsSideEffectsAndPreservesThoughtSignatureContent() {
+    fun mixedRoundDefersSideEffectsUntilModelReviewsLiveDataAndPreservesThoughtSignatureContent() {
         val signatureBytes = byteArrayOf(1, 2, 3, 4, 5)
         val rawModelContent =
             Content.builder()
@@ -139,8 +253,8 @@ class AgentOrchestratorTest {
                         Part.builder()
                             .functionCall(
                                 FunctionCall.builder()
-                                    .id("call-stop")
-                                    .name("stopNavigation")
+                                    .id("call-dist")
+                                    .name("getLiveHeadingAndDistance")
                                     .args(emptyMap())
                                     .build()
                             )
@@ -157,6 +271,14 @@ class AgentOrchestratorTest {
                     )
                 )
                 .build()
+        val round2CompleteCall =
+            modelFunctionCallContent(
+                FunctionCall.builder()
+                    .id("call-complete-r2")
+                    .name("completeTrip")
+                    .args(mapOf("note" to "Handed to Carlos"))
+                    .build()
+            )
 
         val fakeGateway =
             ScriptedModelGateway(
@@ -166,7 +288,7 @@ class AgentOrchestratorTest {
                         functionCalls =
                             listOf(
                                 ExtractedFunctionCall("call-trip", "call-trip", "getTripDetails", JsonObject(emptyMap())),
-                                ExtractedFunctionCall("call-stop", "call-stop", "stopNavigation", JsonObject(emptyMap())),
+                                ExtractedFunctionCall("call-dist", "call-dist", "getLiveHeadingAndDistance", JsonObject(emptyMap())),
                                 ExtractedFunctionCall(
                                     "call-complete",
                                     "call-complete",
@@ -177,32 +299,48 @@ class AgentOrchestratorTest {
                         text = null,
                         groundingSources = emptyList(),
                     ),
+                    // Round 2: after reviewing remainingMeters=40 and NOT_EXECUTED, Gemini re-issues completeTrip.
                     ModelTurnResponse(
-                        rawModelContent = modelTextContent("Navigation stopped and order 4082 is completed."),
+                        rawModelContent = round2CompleteCall,
+                        functionCalls =
+                            listOf(
+                                ExtractedFunctionCall(
+                                    "call-complete-r2",
+                                    "call-complete-r2",
+                                    "completeTrip",
+                                    buildJsonObject { put("note", "Handed to Carlos") },
+                                )
+                            ),
+                        text = null,
+                        groundingSources = emptyList(),
+                    ),
+                    ModelTurnResponse(
+                        rawModelContent = modelTextContent("Order 4082 is marked delivered."),
                         functionCalls = emptyList(),
-                        text = "Navigation stopped and order 4082 is completed.",
+                        text = "Order 4082 is marked delivered.",
                         groundingSources = emptyList(),
                     ),
                 )
             )
         val orchestrator = AgentOrchestrator(testConfig, fakeGateway)
 
-        // Step 1: startTurn pauses for stopNavigation; completeTrip MUST be held (not in partnerActions yet).
-        val tartineStop = NextStopContext("Tartine Bakery", 37.76145, -122.42411)
+        // Step 1: startTurn pauses for getLiveHeadingAndDistance; completeTrip is NOT executed yet.
+        val googleplexStop = NextStopContext("Googleplex", 37.42200, -122.08406)
         val paused =
             orchestrator.startTurn(
                 ChatStartRequest(
                     query = "I arrived, complete the delivery.",
-                    nextStop = tartineStop,
+                    nextStop = googleplexStop,
                     clientTools = sampleClientTools,
                 )
             )
         assertEquals(TurnStatus.NEEDS_TOOL_RESULTS, paused.status)
         assertEquals(1, paused.round)
-        assertEquals(listOf("stopNavigation"), paused.toolCalls?.map { it.name })
-        assertTrue(paused.partnerActions.orEmpty().isEmpty(), "Side-effect tool must be held until phone succeeds")
+        assertEquals(listOf("getLiveHeadingAndDistance"), paused.toolCalls?.map { it.name })
+        assertTrue(paused.partnerActions.orEmpty().isEmpty(), "Side-effect tool must not execute in mixed round")
 
-        // Step 2: phone reports stopNavigation succeeded -> completeTrip now executes!
+        // Step 2: phone returns live distance -> mixed-round completeTrip returns NOT_EXECUTED,
+        // Gemini reviews distance and re-issues completeTrip in server-only round 2.
         val resultsRequest =
             ChatToolResultsRequest(
                 sessionId = paused.sessionId!!,
@@ -210,9 +348,9 @@ class AgentOrchestratorTest {
                 results =
                     listOf(
                         ClientToolResult(
-                            callId = "call-stop",
-                            name = "stopNavigation",
-                            response = buildJsonObject { put("stopped", true) },
+                            callId = "call-dist",
+                            name = "getLiveHeadingAndDistance",
+                            response = buildJsonObject { put("remainingMeters", 40) },
                             latencyMillis = 12,
                             errorCode = null,
                         )
@@ -225,35 +363,39 @@ class AgentOrchestratorTest {
         assertEquals("completeTrip", done.partnerActions?.first()?.tool)
 
         // Verify verbatim raw SDK Content (with thoughtSignature) and nextStop persisted across submitToolResults.
-        assertEquals(tartineStop, fakeGateway.recordedRequests[1].nextStop)
+        assertEquals(googleplexStop, fakeGateway.recordedRequests[1].nextStop)
         val secondRequestContents = fakeGateway.recordedRequests[1].contents
         assertEquals(3, secondRequestContents.size)
         assertSame(rawModelContent, secondRequestContents[1])
 
-        // Verify 1:1 matching FunctionResponse parts in exact order: getTripDetails, stopNavigation, completeTrip.
+        // Verify 1:1 matching FunctionResponse parts in exact order: getTripDetails, getLiveHeadingAndDistance, completeTrip(NOT_EXECUTED).
         val responseParts = secondRequestContents[2].parts().orElse(emptyList())
         assertEquals(3, responseParts.size)
         assertEquals(
-            listOf("getTripDetails", "stopNavigation", "completeTrip"),
+            listOf("getTripDetails", "getLiveHeadingAndDistance", "completeTrip"),
             responseParts.map { it.functionResponse().orElseThrow().name().orElseThrow() },
         )
         assertEquals(
-            "COMPLETED",
+            AgentOrchestrator.STATUS_NOT_EXECUTED,
             responseParts[2].functionResponse().orElseThrow().response().orElseThrow()["status"],
+        )
+        assertEquals(
+            AgentOrchestrator.ERROR_DEFERRED_FOR_LIVE_DATA,
+            responseParts[2].functionResponse().orElseThrow().response().orElseThrow()["errorCode"],
         )
 
         // Step 3: Idempotent retry of the same (sessionId, round=1) returns cached DONE without re-running model or side effects!
         val retried = orchestrator.submitToolResults(resultsRequest)
         assertEquals(done, retried)
-        assertEquals(2, fakeGateway.recordedRequests.size, "Idempotent retry must not invoke Gemini again")
+        assertEquals(3, fakeGateway.recordedRequests.size, "Idempotent retry must not invoke Gemini again")
         assertEquals(1, retried.partnerActions?.size, "Idempotent retry must not duplicate partnerActions")
     }
 
     @Test
-    fun heldCompleteTripIsSkippedWhenStopNavigationFails() {
+    fun mixedRoundSideEffectIsNotExecutedWhenLiveDataShowsDriverIsStillFarAway() {
         val rawModelContent =
             modelFunctionCallContent(
-                FunctionCall.builder().id("c-stop").name("stopNavigation").args(emptyMap()).build(),
+                FunctionCall.builder().id("c-dist").name("getLiveHeadingAndDistance").args(emptyMap()).build(),
                 FunctionCall.builder().id("c-complete").name("completeTrip").args(emptyMap()).build(),
             )
         val fakeGateway =
@@ -263,16 +405,17 @@ class AgentOrchestratorTest {
                         rawModelContent = rawModelContent,
                         functionCalls =
                             listOf(
-                                ExtractedFunctionCall("c-stop", "c-stop", "stopNavigation", JsonObject(emptyMap())),
+                                ExtractedFunctionCall("c-dist", "c-dist", "getLiveHeadingAndDistance", JsonObject(emptyMap())),
                                 ExtractedFunctionCall("c-complete", "c-complete", "completeTrip", JsonObject(emptyMap())),
                             ),
                         text = null,
                         groundingSources = emptyList(),
                     ),
+                    // Gemini sees remainingMeters=5000 and does NOT re-issue completeTrip.
                     ModelTurnResponse(
-                        rawModelContent = modelTextContent("Navigation is not active, so I did not complete the trip."),
+                        rawModelContent = modelTextContent("You are still 3 miles away, so I did not complete the delivery."),
                         functionCalls = emptyList(),
-                        text = "Navigation is not active, so I did not complete the trip.",
+                        text = "You are still 3 miles away, so I did not complete the delivery.",
                         groundingSources = emptyList(),
                     ),
                 )
@@ -281,7 +424,7 @@ class AgentOrchestratorTest {
 
         val paused =
             orchestrator.startTurn(
-                ChatStartRequest(query = "Complete my delivery", clientTools = sampleClientTools)
+                ChatStartRequest(query = "I arrived, complete my delivery", clientTools = sampleClientTools)
             )
         val done =
             orchestrator.submitToolResults(
@@ -291,28 +434,23 @@ class AgentOrchestratorTest {
                     results =
                         listOf(
                             ClientToolResult(
-                                callId = "c-stop",
-                                name = "stopNavigation",
-                                response =
-                                    buildJsonObject {
-                                        put("errorCode", "NAVIGATION_NOT_ACTIVE")
-                                        put("message", "No active navigation")
-                                    },
+                                callId = "c-dist",
+                                name = "getLiveHeadingAndDistance",
+                                response = buildJsonObject { put("remainingMeters", 5000) },
                                 latencyMillis = 5,
-                                errorCode = "NAVIGATION_NOT_ACTIVE",
                             )
                         ),
                 )
             )
 
         assertEquals(TurnStatus.DONE, done.status)
-        assertTrue(done.partnerActions.orEmpty().isEmpty(), "completeTrip must NOT execute when stopNavigation failed")
+        assertTrue(done.partnerActions.orEmpty().isEmpty(), "completeTrip must NOT execute blindly in mixed round")
 
         val responseParts = fakeGateway.recordedRequests[1].contents[2].parts().orElse(emptyList())
-        assertEquals(2, responseParts.size, "1:1 FunctionResponse matching must still hold when skipped")
+        assertEquals(2, responseParts.size, "1:1 FunctionResponse matching must still hold when deferred")
         val completeResponse = responseParts[1].functionResponse().orElseThrow().response().orElseThrow()
-        assertEquals("SKIPPED", completeResponse["status"])
-        assertEquals("STOP_NAVIGATION_FAILED", completeResponse["errorCode"])
+        assertEquals(AgentOrchestrator.STATUS_NOT_EXECUTED, completeResponse["status"])
+        assertEquals(AgentOrchestrator.ERROR_DEFERRED_FOR_LIVE_DATA, completeResponse["errorCode"])
     }
 
     @Test
@@ -504,11 +642,69 @@ class AgentOrchestratorTest {
     }
 
     @Test
-    fun transientModelFailureAfterHeldSideEffectResumesWithoutReexecutingSideEffect() {
+    fun transientModelFailureAfterToolResultsResumesCleanlyAndStartRequestIdIsIdempotent() {
+        // Part 1: /api/chat/start with requestId resumes after transient 502 without duplicating server side effects.
+        val completeCallContent =
+            modelFunctionCallContent(
+                FunctionCall.builder().id("c-start-complete").name("completeTrip").args(emptyMap()).build()
+            )
+        var startModelCalls = 0
+        val startFlakyGateway =
+            object : ModelGateway {
+                override fun generate(request: ModelTurnRequest): ModelTurnResponse {
+                    startModelCalls++
+                    return when (startModelCalls) {
+                        1 ->
+                            ModelTurnResponse(
+                                rawModelContent = completeCallContent,
+                                functionCalls =
+                                    listOf(
+                                        ExtractedFunctionCall(
+                                            "c-start-complete",
+                                            "c-start-complete",
+                                            "completeTrip",
+                                            JsonObject(emptyMap()),
+                                        )
+                                    ),
+                                text = null,
+                                groundingSources = emptyList(),
+                            )
+
+                        2 -> throw ModelGatewayException("Transient upstream 502")
+                        else ->
+                            ModelTurnResponse(
+                                rawModelContent = modelTextContent("Order 4082 is completed."),
+                                functionCalls = emptyList(),
+                                text = "Order 4082 is completed.",
+                                groundingSources = emptyList(),
+                            )
+                    }
+                }
+            }
+        val startOrchestrator = AgentOrchestrator(testConfig, startFlakyGateway)
+        val startRequest =
+            ChatStartRequest(
+                requestId = "req-idempotent-start",
+                query = "Mark the delivery complete.",
+                clientTools = sampleClientTools,
+            )
+
+        assertFailsWith<ModelGatewayException> { startOrchestrator.startTurn(startRequest) }
+        assertEquals(2, startModelCalls)
+
+        val resumedStart = startOrchestrator.startTurn(startRequest)
+        assertEquals(TurnStatus.DONE, resumedStart.status)
+        assertEquals(3, startModelCalls)
+        assertEquals(1, resumedStart.partnerActions?.size, "Server side effect must not re-run on start retry")
+
+        val cachedStart = startOrchestrator.startTurn(startRequest)
+        assertEquals(resumedStart, cachedStart)
+        assertEquals(3, startModelCalls, "Cached start retry must not invoke Gemini again")
+
+        // Part 2: /api/chat/tool-results resumes after transient 502 without returning 400.
         val rawModelContent =
             modelFunctionCallContent(
-                FunctionCall.builder().id("c-stop").name("stopNavigation").args(emptyMap()).build(),
-                FunctionCall.builder().id("c-complete").name("completeTrip").args(emptyMap()).build(),
+                FunctionCall.builder().id("c-dist").name("getLiveHeadingAndDistance").args(emptyMap()).build()
             )
         var modelCalls = 0
         val flakyGateway =
@@ -521,8 +717,12 @@ class AgentOrchestratorTest {
                                 rawModelContent = rawModelContent,
                                 functionCalls =
                                     listOf(
-                                        ExtractedFunctionCall("c-stop", "c-stop", "stopNavigation", JsonObject(emptyMap())),
-                                        ExtractedFunctionCall("c-complete", "c-complete", "completeTrip", JsonObject(emptyMap())),
+                                        ExtractedFunctionCall(
+                                            "c-dist",
+                                            "c-dist",
+                                            "getLiveHeadingAndDistance",
+                                            JsonObject(emptyMap()),
+                                        )
                                     ),
                                 text = null,
                                 groundingSources = emptyList(),
@@ -531,9 +731,9 @@ class AgentOrchestratorTest {
                         2 -> throw ModelGatewayException("Transient upstream 502")
                         else ->
                             ModelTurnResponse(
-                                rawModelContent = modelTextContent("Navigation stopped and order 4082 is completed."),
+                                rawModelContent = modelTextContent("The entrance is 40 meters ahead."),
                                 functionCalls = emptyList(),
-                                text = "Navigation stopped and order 4082 is completed.",
+                                text = "The entrance is 40 meters ahead.",
                                 groundingSources = emptyList(),
                             )
                     }
@@ -543,7 +743,7 @@ class AgentOrchestratorTest {
 
         val paused =
             orchestrator.startTurn(
-                ChatStartRequest(query = "I arrived, complete my delivery.", clientTools = sampleClientTools)
+                ChatStartRequest(query = "How far is the entrance?", clientTools = sampleClientTools)
             )
         val resultsRequest =
             ChatToolResultsRequest(
@@ -552,15 +752,14 @@ class AgentOrchestratorTest {
                 results =
                     listOf(
                         ClientToolResult(
-                            callId = "c-stop",
-                            name = "stopNavigation",
-                            response = buildJsonObject { put("stopped", true) },
+                            callId = "c-dist",
+                            name = "getLiveHeadingAndDistance",
+                            response = buildJsonObject { put("remainingMeters", 40) },
                             latencyMillis = 10,
                         )
                     ),
             )
 
-        // First submit executes completeTrip, then fails transiently inside runModelLoop.
         assertFailsWith<ModelGatewayException> {
             orchestrator.submitToolResults(resultsRequest)
         }
@@ -571,13 +770,10 @@ class AgentOrchestratorTest {
             orchestrator.submitToolResults(resultsRequest.copy(round = 99))
         }
 
-        // Retrying round 1 resumes runModelLoop without re-executing completeTrip.
         val done = orchestrator.submitToolResults(resultsRequest)
         assertEquals(TurnStatus.DONE, done.status)
         assertEquals(TurnOutcome.ANSWERED, done.outcome)
         assertEquals(3, modelCalls)
-        assertEquals(1, done.partnerActions?.size, "Held side-effect tool must not re-execute on retry")
-        assertEquals(1, done.trace?.toolCalls?.count { it.tool == "completeTrip" })
 
         // Subsequent retry after success returns the cached response without calling the model again.
         val cached = orchestrator.submitToolResults(resultsRequest)

@@ -28,6 +28,7 @@ import com.google.genai.types.GenerateContentConfig
 import com.google.genai.types.GenerateContentResponse
 import com.google.genai.types.GoogleMaps
 import com.google.genai.types.HttpOptions
+import com.google.genai.types.HttpRetryOptions
 import com.google.genai.types.LatLng
 import com.google.genai.types.Part
 import com.google.genai.types.RetrievalConfig
@@ -35,6 +36,7 @@ import com.google.genai.types.ThinkingConfig
 import com.google.genai.types.ThinkingLevel
 import com.google.genai.types.Tool
 import com.google.genai.types.ToolConfig
+import com.google.genai.types.ToolType
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -70,6 +72,7 @@ data class ModelTurnResponse(
     val functionCalls: List<ExtractedFunctionCall>,
     val text: String?,
     val groundingSources: List<GroundingSource>,
+    val mapsGroundingFallback: Boolean = false,
 )
 
 /** A single function response paired 1:1 with a model [ExtractedFunctionCall]. */
@@ -91,29 +94,40 @@ interface ModelGateway {
 class GeminiModelGateway(
     apiKey: String,
     apiVersion: String = ServerConfig.DEFAULT_API_VERSION,
+    private val logConversationContent: Boolean = false,
 ) : ModelGateway, AutoCloseable {
     private val client: Client =
         Client.builder()
             .apiKey(apiKey)
-            .httpOptions(HttpOptions.builder().apiVersion(apiVersion).build())
+            .httpOptions(
+                HttpOptions.builder()
+                    .apiVersion(apiVersion)
+                    .timeout(HTTP_TIMEOUT_MILLIS)
+                    .retryOptions(HttpRetryOptions.builder().attempts(HTTP_RETRY_ATTEMPTS).build())
+                    .build()
+            )
             .build()
 
     override fun generate(request: ModelTurnRequest): ModelTurnResponse {
         val config = buildGenerateContentConfig(request)
+        var usedMapsGroundingFallback = false
         val response =
             try {
                 client.models.generateContent(request.model, request.contents, config)
             } catch (e: ClientException) {
                 if (request.enableMapsGrounding && isCombinedGroundingUnsupported(e)) {
+                    usedMapsGroundingFallback = true
                     logger.warn(
                         "Model '{}' rejected combining Google Maps grounding with function calling " +
                             "(HTTP {} {}: {}). Retrying without Google Maps grounding. Set " +
-                            "ENABLE_MAPS_GROUNDING=false to avoid this retry, or use a Gemini 3 " +
-                            "model (for example GEMINI_MODEL=gemini-3.5-flash) that supports both.",
+                            "ENABLE_MAPS_GROUNDING=false to avoid this retry, use a model that " +
+                            "supports both (for example GEMINI_MODEL={}), or check GEMINI_API_VERSION " +
+                            "(v1beta may be required for preview models).",
                         request.model,
                         e.code(),
                         e.status(),
                         e.message(),
+                        ServerConfig.DEFAULT_MODEL,
                     )
                     val fallbackConfig =
                         buildGenerateContentConfig(request.copy(enableMapsGrounding = false))
@@ -128,7 +142,12 @@ class GeminiModelGateway(
             } catch (e: Exception) {
                 throw ModelGatewayException("Upstream Gemini request failed.", e)
             }
-        return extractModelTurnResponse(response, request.roundNumber)
+        return extractModelTurnResponse(
+            response = response,
+            roundNumber = request.roundNumber,
+            mapsGroundingFallback = usedMapsGroundingFallback,
+            logConversationContent = logConversationContent,
+        )
     }
 
     override fun close() {
@@ -136,6 +155,9 @@ class GeminiModelGateway(
     }
 
     companion object {
+        const val HTTP_TIMEOUT_MILLIS = 10_000
+        const val HTTP_RETRY_ATTEMPTS = 2
+        private const val MAX_TOOL_RESPONSE_DEPTH = 6
         private val logger = LoggerFactory.getLogger(GeminiModelGateway::class.java)
 
         /**
@@ -222,6 +244,13 @@ class GeminiModelGateway(
         internal fun buildMinimalThinkingConfig(model: String): ThinkingConfig? {
             val normalized = model.lowercase()
             return when {
+                // Gemini 3.8 Flash supports LOW/MEDIUM/HIGH thinking levels (not MINIMAL).
+                normalized.startsWith("gemini-3.8") ->
+                    ThinkingConfig.builder()
+                        .thinkingLevel(ThinkingLevel.Known.LOW)
+                        .includeThoughts(false)
+                        .build()
+
                 normalized.startsWith("gemini-3") ->
                     ThinkingConfig.builder()
                         .thinkingLevel(ThinkingLevel.Known.MINIMAL)
@@ -241,6 +270,8 @@ class GeminiModelGateway(
         internal fun extractModelTurnResponse(
             response: GenerateContentResponse,
             roundNumber: Int,
+            mapsGroundingFallback: Boolean = false,
+            logConversationContent: Boolean = false,
         ): ModelTurnResponse {
             val candidate = response.candidates().orElse(emptyList()).firstOrNull()
             val rawContent = candidate?.content()?.orElse(null)
@@ -272,14 +303,18 @@ class GeminiModelGateway(
 
             val groundingSources = extractGroundingSources(response)
             if (groundingSources.isNotEmpty()) {
-                logger.info(
-                    "Extracted {} Maps grounding source(s): {}",
-                    groundingSources.size,
-                    groundingSources.joinToString(", ") { src ->
-                        val placeSuffix = src.placeId?.let { ", placeId=$it" }.orEmpty()
-                        "${src.title} (${src.uri}$placeSuffix)"
-                    },
-                )
+                if (logConversationContent) {
+                    logger.info(
+                        "Extracted {} Maps grounding source(s): {}",
+                        groundingSources.size,
+                        groundingSources.joinToString(", ") { src ->
+                            val placeSuffix = src.placeId?.let { ", placeId=$it" }.orEmpty()
+                            "${src.title} (${src.uri}$placeSuffix)"
+                        },
+                    )
+                } else {
+                    logger.info("Extracted {} Maps grounding source(s).", groundingSources.size)
+                }
             }
 
             val cleanedText =
@@ -293,6 +328,7 @@ class GeminiModelGateway(
                 functionCalls = calls,
                 text = cleanedText,
                 groundingSources = groundingSources,
+                mapsGroundingFallback = mapsGroundingFallback,
             )
         }
 
@@ -358,7 +394,107 @@ class GeminiModelGateway(
                     }
                 }
             }
+
+            // Fallback for server-side tool invocations (includeServerSideToolInvocations = true)
+            // when a model returns Google Maps data inside Part.toolResponse instead of (or in
+            // addition to) groundingMetadata.groundingChunks.
+            val parts =
+                candidate?.content()?.orElse(null)?.parts()?.orElse(emptyList()).orEmpty()
+            for (part in parts) {
+                val toolResponse = part.toolResponse().orElse(null) ?: continue
+                val toolType = toolResponse.toolType().orElse(null)
+                val isGoogleMapsTool =
+                    toolType != null &&
+                        (toolType.knownEnum() == ToolType.Known.GOOGLE_MAPS ||
+                            toolType.toString().contains("GOOGLE_MAPS", ignoreCase = true))
+                if (toolType != null && !isGoogleMapsTool) continue
+
+                val responseMap = toolResponse.response().orElse(null) ?: continue
+                extractSourcesFromToolResponseValue(
+                    value = responseMap,
+                    requireMapsUrlHost = !isGoogleMapsTool,
+                    depth = 0,
+                    recordSource = ::recordSource,
+                )
+            }
+
             return byUri.values.toList()
+        }
+
+        private fun extractSourcesFromToolResponseValue(
+            value: Any?,
+            requireMapsUrlHost: Boolean,
+            depth: Int,
+            recordSource: (title: String, uri: String, placeId: String?) -> Unit,
+        ) {
+            if (value == null || depth > MAX_TOOL_RESPONSE_DEPTH) return
+            when (value) {
+                is Map<*, *> -> {
+                    val uri =
+                        listOf("googleMapsUri", "mapsUri", "uri", "url")
+                            .firstNotNullOfOrNull { key ->
+                                (value[key] as? String)?.trim()?.takeIf { candidateUri ->
+                                    isHttpUri(candidateUri) &&
+                                        (!requireMapsUrlHost || isGoogleMapsHostUri(candidateUri))
+                                }
+                            }
+                    if (uri != null) {
+                        val title = extractTitleFromToolResponseMap(value)
+                        val placeId =
+                            (value["placeId"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                        recordSource(title, uri, placeId)
+                    }
+                    for (entryValue in value.values) {
+                        if (entryValue is Map<*, *> || entryValue is Iterable<*>) {
+                            extractSourcesFromToolResponseValue(
+                                value = entryValue,
+                                requireMapsUrlHost = requireMapsUrlHost,
+                                depth = depth + 1,
+                                recordSource = recordSource,
+                            )
+                        }
+                    }
+                }
+
+                is Iterable<*> -> {
+                    for (item in value) {
+                        extractSourcesFromToolResponseValue(
+                            value = item,
+                            requireMapsUrlHost = requireMapsUrlHost,
+                            depth = depth + 1,
+                            recordSource = recordSource,
+                        )
+                    }
+                }
+            }
+        }
+
+        private fun extractTitleFromToolResponseMap(map: Map<*, *>): String {
+            (map["title"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+            when (val displayName = map["displayName"]) {
+                is String -> displayName.trim().takeIf { it.isNotEmpty() }?.let { return it }
+                is Map<*, *> ->
+                    (displayName["text"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                        return it
+                    }
+            }
+            (map["name"] as? String)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.startsWith("places/") }
+                ?.let { return it }
+            return ""
+        }
+
+        private fun isHttpUri(uri: String): Boolean {
+            val lower = uri.lowercase()
+            return lower.startsWith("https://") || lower.startsWith("http://")
+        }
+
+        private fun isGoogleMapsHostUri(uri: String): Boolean {
+            val lower = uri.lowercase()
+            return lower.contains("google.com/maps") ||
+                lower.contains("maps.google.") ||
+                lower.contains("maps.app.goo.gl")
         }
 
         internal fun buildUserTextContent(text: String): Content =

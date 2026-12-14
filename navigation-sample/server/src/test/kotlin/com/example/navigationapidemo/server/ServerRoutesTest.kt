@@ -20,7 +20,6 @@ import com.google.genai.types.Content
 import com.google.genai.types.FunctionCall
 import com.google.genai.types.Part
 import io.ktor.client.request.get
-import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -55,7 +54,6 @@ class ServerRoutesTest {
             ServerConfig(
                 geminiApiKey = "super-secret-api-key",
                 model = "gemini-2.5-flash",
-                agentServerSecret = "super-secret-auth",
             )
         application {
             agentServerModule(config, AgentOrchestrator(config, null))
@@ -68,21 +66,15 @@ class ServerRoutesTest {
 
         val body = response.bodyAsText()
         assertFalse(body.contains("super-secret-api-key"))
-        assertFalse(body.contains("super-secret-auth"))
         val health = ProtocolJson.decodeFromString<HealthResponse>(body)
         assertEquals("ok", health.status)
         assertEquals("gemini-2.5-flash", health.model)
         assertTrue(health.apiKeyConfigured)
-        assertTrue(health.authRequired)
     }
 
     @Test
-    fun authSecretEnforces401UnauthorizedOnChatEndpoints() = testApplication {
-        val config =
-            ServerConfig(
-                geminiApiKey = "key",
-                agentServerSecret = "my-shared-secret",
-            )
+    fun chatStartReturnsDoneWithEmptyGroundingSourcesArrayWhenUngrounded() = testApplication {
+        val config = ServerConfig(geminiApiKey = "key")
         val gateway =
             object : ModelGateway {
                 override fun generate(request: ModelTurnRequest): ModelTurnResponse =
@@ -98,33 +90,13 @@ class ServerRoutesTest {
         }
 
         val payload = ProtocolJson.encodeToString(ChatStartRequest(query = "Hi", clientTools = toolList))
-
-        val missingAuth =
+        val okResp =
             client.post("/api/chat/start") {
                 contentType(ContentType.Application.Json)
                 setBody(payload)
             }
-        assertEquals(HttpStatusCode.Unauthorized, missingAuth.status)
-        val missingBody = ProtocolJson.decodeFromString<ChatTurnResponse>(missingAuth.bodyAsText())
-        assertEquals(TurnStatus.ERROR, missingBody.status)
-        assertEquals(ServerErrorCode.UNAUTHORIZED, missingBody.errorCode)
-
-        val wrongAuth =
-            client.post("/api/chat/start") {
-                contentType(ContentType.Application.Json)
-                header(SAMPLE_AUTH_HEADER, "wrong-secret")
-                setBody(payload)
-            }
-        assertEquals(HttpStatusCode.Unauthorized, wrongAuth.status)
-
-        val validAuth =
-            client.post("/api/chat/start") {
-                contentType(ContentType.Application.Json)
-                header(SAMPLE_AUTH_HEADER, "my-shared-secret")
-                setBody(payload)
-            }
-        assertEquals(HttpStatusCode.OK, validAuth.status)
-        val okBodyText = validAuth.bodyAsText()
+        assertEquals(HttpStatusCode.OK, okResp.status)
+        val okBodyText = okResp.bodyAsText()
         assertTrue(okBodyText.contains("\"groundingSources\":[]"))
         val okBody = ProtocolJson.decodeFromString<ChatTurnResponse>(okBodyText)
         assertEquals(TurnStatus.DONE, okBody.status)
@@ -320,6 +292,69 @@ class ServerRoutesTest {
                 )
             ),
             done.groundingSources,
+        )
+    }
+
+    @Test
+    fun malformedClientSchemaOrPartnerToolCollisionReturns400InvalidRequest() = testApplication {
+        val config = ServerConfig(geminiApiKey = "key")
+        val gateway =
+            object : ModelGateway {
+                override fun generate(request: ModelTurnRequest): ModelTurnResponse =
+                    error("Should fail validation before calling model")
+            }
+        application {
+            agentServerModule(config, AgentOrchestrator(config, gateway))
+        }
+
+        val badSchemaResp =
+            client.post("/api/chat/start") {
+                contentType(ContentType.Application.Json)
+                setBody(
+                    ProtocolJson.encodeToString(
+                        ChatStartRequest(
+                            query = "Where am I?",
+                            clientTools =
+                                listOf(
+                                    ClientToolDescriptor(
+                                        name = "badTool",
+                                        description = "desc",
+                                        parameterSchemaJson = "{bad json",
+                                    )
+                                ),
+                        )
+                    )
+                )
+            }
+        assertEquals(HttpStatusCode.BadRequest, badSchemaResp.status)
+        assertEquals(
+            ServerErrorCode.INVALID_REQUEST,
+            ProtocolJson.decodeFromString<ChatTurnResponse>(badSchemaResp.bodyAsText()).errorCode,
+        )
+
+        val collisionResp =
+            client.post("/api/chat/start") {
+                contentType(ContentType.Application.Json)
+                setBody(
+                    ProtocolJson.encodeToString(
+                        ChatStartRequest(
+                            query = "Where am I?",
+                            clientTools =
+                                listOf(
+                                    ClientToolDescriptor(
+                                        name = PartnerTools.COMPLETE_TRIP,
+                                        description = "collides with partner tool",
+                                        parameterSchemaJson = """{"type":"object","properties":{}}""",
+                                    )
+                                ),
+                        )
+                    )
+                )
+            }
+        assertEquals(HttpStatusCode.BadRequest, collisionResp.status)
+        assertEquals(
+            ServerErrorCode.INVALID_REQUEST,
+            ProtocolJson.decodeFromString<ChatTurnResponse>(collisionResp.bodyAsText()).errorCode,
         )
     }
 }

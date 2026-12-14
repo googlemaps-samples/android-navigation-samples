@@ -71,9 +71,7 @@ android {
         val agentServerUrl =
             agentProps.getProperty("AGENT_SERVER_URL")?.trim().orEmpty()
                 .ifEmpty { "http://10.0.2.2:8080" }
-        val agentServerSecret = agentProps.getProperty("AGENT_SERVER_SECRET")?.trim().orEmpty()
         buildConfigField("String", "AGENT_SERVER_URL", "\"${escapeForBuildConfig(agentServerUrl)}\"")
-        buildConfigField("String", "AGENT_SERVER_SECRET", "\"${escapeForBuildConfig(agentServerSecret)}\"")
         manifestPlaceholders["MAPS_API_KEY"] = "DEFAULT_API_KEY"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -223,12 +221,11 @@ secrets {
     //        MAPS_API_KEY=YOUR_API_KEY
     propertiesFileName = "secrets.properties"
     defaultPropertiesFileName = "local.defaults.properties"
-    // AGENT_SERVER_URL / AGENT_SERVER_SECRET are handled explicitly in defaultConfig above;
+    // AGENT_SERVER_URL is handled explicitly in defaultConfig above;
     // server-only Gemini keys/settings are ignored so they can never leak into :app's BuildConfig.
     ignoreList.addAll(
         listOf(
             "AGENT_SERVER_URL",
-            "AGENT_SERVER_SECRET",
             "GEMINI_API_KEY",
             "GOOGLE_API_KEY",
             "GEMINI_MODEL",

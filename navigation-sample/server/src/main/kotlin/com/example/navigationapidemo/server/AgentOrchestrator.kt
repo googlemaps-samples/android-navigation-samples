@@ -49,38 +49,26 @@ class AgentOrchestrator(
         if (query.isEmpty()) {
             throw InvalidRequestException("Query must not be blank.")
         }
+        if (query.length > MAX_QUERY_LENGTH) {
+            throw InvalidRequestException("Query exceeds maximum length of $MAX_QUERY_LENGTH characters.")
+        }
 
-        // Kill-switch guard: never ask Gemini to guess route/navigation state when NavSDK tools are
-        // unavailable or disabled.
-        if (request.clientTools.isEmpty()) {
-            val sessionId = sessionIdGenerator()
-            val answer = TOOLS_UNAVAILABLE_MESSAGE
-            val trace =
-                AgentTrace(
-                    query = query,
-                    toolCalls = emptyList(),
-                    toolRounds = 0,
-                    pendingToolCalls = 0,
-                    outcome = TurnOutcome.NO_ANSWER,
-                    answer = answer,
-                    latencyMillis = (clock.millis() - startedAt).coerceAtLeast(0L),
-                )
-            logTrace(sessionId, trace)
-            return ChatTurnResponse(
-                sessionId = sessionId,
-                round = 0,
-                status = TurnStatus.DONE,
-                outcome = TurnOutcome.NO_ANSWER,
-                answer = answer,
-                partnerActions = emptyList(),
-                groundingSources = emptyList(),
-                trace = trace,
+        val normalizedRequestId = request.requestId?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedRequestId != null && normalizedRequestId.length > MAX_REQUEST_ID_LENGTH) {
+            throw InvalidRequestException(
+                "requestId exceeds maximum length of $MAX_REQUEST_ID_LENGTH characters."
             )
         }
 
+        val validatedClientTools = validateClientTools(request.clientTools)
         val gateway = modelGateway ?: throw ApiKeyMissingException()
+
         val locale = PromptBuilder.parseLocale(request.locale)
-        val systemInstruction = PromptBuilder.buildSystemInstruction(PromptBuilder.useMiles(locale))
+        val systemInstruction =
+            PromptBuilder.buildSystemInstruction(
+                useMiles = PromptBuilder.useMiles(locale),
+                navigationToolsAvailable = validatedClientTools.isNotEmpty(),
+            )
         val validNextStop = request.nextStop?.takeIf { it.hasValidCoordinates() }
         val userPrompt =
             PromptBuilder.buildUserPrompt(
@@ -92,23 +80,82 @@ class AgentOrchestrator(
             )
 
         // Merge client NavSDK tool descriptors (verbatim) with server mock partner tool descriptors.
-        val allToolDeclarations = request.clientTools + PartnerTools.descriptors
-        val sessionId = sessionIdGenerator()
+        val allToolDeclarations = validatedClientTools + PartnerTools.descriptors
         val session =
-            SessionState(
-                sessionId = sessionId,
-                startedAtMillis = startedAt,
-                lastTouchedAtMillis = startedAt,
-                query = query,
-                systemInstruction = systemInstruction,
-                toolDeclarations = allToolDeclarations,
-                history = mutableListOf(GeminiModelGateway.buildUserTextContent(userPrompt)),
-                nextStop = validNextStop,
-            )
+            sessionStore.getOrPutByRequestId(normalizedRequestId) {
+                SessionState(
+                    sessionId = sessionIdGenerator(),
+                    startedAtMillis = startedAt,
+                    lastTouchedAtMillis = startedAt,
+                    query = query,
+                    systemInstruction = systemInstruction,
+                    toolDeclarations = allToolDeclarations,
+                    history = mutableListOf(GeminiModelGateway.buildUserTextContent(userPrompt)),
+                    nextStop = validNextStop,
+                    requestId = normalizedRequestId,
+                ).apply {
+                    resumableAfterRound = 0
+                }
+            }
 
-        sessionStore.put(session)
         return synchronized(session.lock) {
-            runModelLoop(session, gateway)
+            // Idempotent retry on /api/chat/start: return the exact initial response if already
+            // produced for this requestId without re-running Gemini or server tools.
+            session.roundResponseCache[0]?.let { cached ->
+                return@synchronized cached
+            }
+            val response = runModelLoop(session, gateway)
+            session.resumableAfterRound = null
+            session.roundResponseCache[0] = response
+            response
+        }
+    }
+
+    private fun validateClientTools(
+        clientTools: List<ClientToolDescriptor>,
+    ): List<ClientToolDescriptor> {
+        if (clientTools.size > MAX_CLIENT_TOOLS) {
+            throw InvalidRequestException(
+                "clientTools exceeds maximum count of $MAX_CLIENT_TOOLS."
+            )
+        }
+        val seenNames = HashSet<String>(clientTools.size)
+        return clientTools.map { descriptor ->
+            val trimmedName = descriptor.name.trim()
+            if (trimmedName.isEmpty()) {
+                throw InvalidRequestException("Client tool name must not be blank.")
+            }
+            if (trimmedName.length > MAX_TOOL_NAME_LENGTH || !TOOL_NAME_REGEX.matches(trimmedName)) {
+                throw InvalidRequestException("Invalid client tool name '$trimmedName'.")
+            }
+            if (!seenNames.add(trimmedName)) {
+                throw InvalidRequestException("Duplicate client tool name '$trimmedName'.")
+            }
+            if (PartnerTools.isServerTool(trimmedName)) {
+                throw InvalidRequestException(
+                    "Client tool '$trimmedName' collides with a server partner tool."
+                )
+            }
+            if (descriptor.description.length > MAX_TOOL_DESCRIPTION_LENGTH) {
+                throw InvalidRequestException(
+                    "Description for tool '$trimmedName' exceeds $MAX_TOOL_DESCRIPTION_LENGTH characters."
+                )
+            }
+            if (descriptor.parameterSchemaJson.length > MAX_SCHEMA_JSON_LENGTH) {
+                throw InvalidRequestException(
+                    "parameterSchemaJson for tool '$trimmedName' exceeds $MAX_SCHEMA_JSON_LENGTH characters."
+                )
+            }
+            val normalized =
+                if (trimmedName == descriptor.name) descriptor else descriptor.copy(name = trimmedName)
+            try {
+                GeminiModelGateway.buildFunctionDeclaration(normalized)
+            } catch (e: IllegalArgumentException) {
+                throw InvalidRequestException(
+                    e.message ?: "Invalid parameterSchemaJson for tool '$trimmedName'."
+                )
+            }
+            normalized
         }
     }
 
@@ -192,25 +239,17 @@ class AgentOrchestrator(
                 )
             }
 
-            val stopNavigationFailed =
-                request.results.any {
-                    it.name == STOP_NAVIGATION_TOOL && !it.errorCode.isNullOrBlank()
-                }
-            val allPhoneCallsFailed =
-                request.results.isNotEmpty() && request.results.all { !it.errorCode.isNullOrBlank() }
-
-            // Execute held side-effect server tools ONLY now that phone results have arrived.
+            // Never blindly execute side-effect server tools from a mixed round before Gemini has
+            // seen the live navigation tool results. Return NOT_EXECUTED so Gemini can inspect the
+            // phone results first and re-issue the side-effect tool in the next round if needed.
             val heldSideEffectResponses = LinkedHashMap<String, ModelFunctionResponse>()
             for (heldCall in pending.heldSideEffectCalls) {
-                val response =
-                    executeHeldSideEffectCall(
+                heldSideEffectResponses[heldCall.callId] =
+                    buildDeferredSideEffectResponse(
                         session = session,
                         round = pending.round,
                         call = heldCall,
-                        stopNavigationFailed = stopNavigationFailed,
-                        allPhoneCallsFailed = allPhoneCallsFailed,
                     )
-                heldSideEffectResponses[heldCall.callId] = response
             }
 
             // Build 1:1 matching FunctionResponse parts in the exact order Gemini emitted them.
@@ -241,67 +280,35 @@ class AgentOrchestrator(
         }
     }
 
-    private fun executeHeldSideEffectCall(
+    private fun buildDeferredSideEffectResponse(
         session: SessionState,
         round: Int,
         call: ExtractedFunctionCall,
-        stopNavigationFailed: Boolean,
-        allPhoneCallsFailed: Boolean,
     ): ModelFunctionResponse {
-        val start = clock.millis()
-        if (call.name == PartnerTools.COMPLETE_TRIP && stopNavigationFailed) {
-            val skippedJson = buildJsonObject {
-                put("status", "SKIPPED")
-                put("errorCode", "STOP_NAVIGATION_FAILED")
-                put(
-                    "message",
-                    "completeTrip was skipped because stopping navigation failed.",
-                )
-            }
-            session.toolCallTraces.add(
-                ToolCallTrace(
-                    round = round,
-                    tool = call.name,
-                    owner = ToolOwner.SERVER,
-                    args = call.args,
-                    errorCode = "STOP_NAVIGATION_FAILED",
-                    latencyMillis = (clock.millis() - start).coerceAtLeast(0L),
-                )
-            )
-            return ModelFunctionResponse(
-                sdkCallId = call.sdkCallId,
-                name = call.name,
-                response = skippedJson,
+        val deferredJson = buildJsonObject {
+            put("status", STATUS_NOT_EXECUTED)
+            put("errorCode", ERROR_DEFERRED_FOR_LIVE_DATA)
+            put(
+                "message",
+                "Deferred because live navigation tool calls ran in the same round. " +
+                    "Review the navigation tool results first and re-issue ${call.name} only if appropriate.",
             )
         }
-
-        if (call.name == PartnerTools.MESSAGE_PASSENGER && allPhoneCallsFailed) {
-            val skippedJson = buildJsonObject {
-                put("status", "SKIPPED")
-                put("errorCode", "PREREQUISITE_TOOL_FAILED")
-                put(
-                    "message",
-                    "messagePassenger was skipped because the navigation tool call failed.",
-                )
-            }
-            session.toolCallTraces.add(
-                ToolCallTrace(
-                    round = round,
-                    tool = call.name,
-                    owner = ToolOwner.SERVER,
-                    args = call.args,
-                    errorCode = "PREREQUISITE_TOOL_FAILED",
-                    latencyMillis = (clock.millis() - start).coerceAtLeast(0L),
-                )
+        session.toolCallTraces.add(
+            ToolCallTrace(
+                round = round,
+                tool = call.name,
+                owner = ToolOwner.SERVER,
+                args = call.args,
+                errorCode = ERROR_DEFERRED_FOR_LIVE_DATA,
+                latencyMillis = 0L,
             )
-            return ModelFunctionResponse(
-                sdkCallId = call.sdkCallId,
-                name = call.name,
-                response = skippedJson,
-            )
-        }
-
-        return executeServerCallNow(session, round, call)
+        )
+        return ModelFunctionResponse(
+            sdkCallId = call.sdkCallId,
+            name = call.name,
+            response = deferredJson,
+        )
     }
 
     private fun executeServerCallNow(
@@ -343,7 +350,8 @@ class AgentOrchestrator(
                             systemInstruction = session.systemInstruction,
                             contents = session.history.toList(),
                             toolDeclarations = session.toolDeclarations,
-                            enableMapsGrounding = config.enableMapsGrounding,
+                            enableMapsGrounding =
+                                config.enableMapsGrounding && !session.mapsGroundingFallback,
                             roundNumber = nextRound,
                             nextStop = session.nextStop,
                         )
@@ -360,11 +368,14 @@ class AgentOrchestrator(
                             errorType = (e.cause ?: e).javaClass.simpleName,
                             latencyMillis = (clock.millis() - session.startedAtMillis).coerceAtLeast(0L),
                         )
-                    logTrace(session.sessionId, errorTrace)
+                    logTrace(session.sessionId, errorTrace, session.groundingSources.size)
                     throw e
                 }
 
             session.addGroundingSources(modelResponse.groundingSources)
+            if (modelResponse.mapsGroundingFallback) {
+                session.mapsGroundingFallback = true
+            }
 
             val calls = modelResponse.functionCalls
             if (calls.isEmpty()) {
@@ -381,7 +392,7 @@ class AgentOrchestrator(
                         answer = finalAnswer,
                         latencyMillis = (clock.millis() - session.startedAtMillis).coerceAtLeast(0L),
                     )
-                logTrace(session.sessionId, trace)
+                logTrace(session.sessionId, trace, session.groundingSources.size)
                 return ChatTurnResponse(
                     sessionId = session.sessionId,
                     round = session.toolRoundsExecuted,
@@ -390,6 +401,7 @@ class AgentOrchestrator(
                     answer = finalAnswer,
                     partnerActions = session.partnerActions.toList(),
                     groundingSources = session.groundingSources,
+                    mapsGroundingFallback = session.mapsGroundingFallback,
                     trace = trace,
                 )
             }
@@ -406,7 +418,7 @@ class AgentOrchestrator(
                         answer = UNFINISHED_MESSAGE,
                         latencyMillis = (clock.millis() - session.startedAtMillis).coerceAtLeast(0L),
                     )
-                logTrace(session.sessionId, trace)
+                logTrace(session.sessionId, trace, session.groundingSources.size)
                 return ChatTurnResponse(
                     sessionId = session.sessionId,
                     round = session.toolRoundsExecuted,
@@ -415,6 +427,7 @@ class AgentOrchestrator(
                     answer = UNFINISHED_MESSAGE,
                     partnerActions = session.partnerActions.toList(),
                     groundingSources = session.groundingSources,
+                    mapsGroundingFallback = session.mapsGroundingFallback,
                     trace = trace,
                 )
             }
@@ -438,7 +451,8 @@ class AgentOrchestrator(
 
             // Mixed or client-only round:
             // - Read-only server tools run immediately.
-            // - Side-effect server tools are HELD until /api/chat/tool-results arrives.
+            // - Side-effect server tools are deferred (returned as NOT_EXECUTED once phone results
+            //   arrive) so Gemini sees live navigation data before deciding whether to re-issue them.
             val readOnlyResponses = LinkedHashMap<String, ModelFunctionResponse>()
             val heldSideEffects = mutableListOf<ExtractedFunctionCall>()
             for (call in calls) {
@@ -482,15 +496,40 @@ class AgentOrchestrator(
         }
     }
 
-    private fun logTrace(sessionId: String, trace: AgentTrace) {
-        logger.info("agent_trace sessionId={} {}", sessionId, ProtocolJson.encodeToString(trace))
+    private fun logTrace(
+        sessionId: String,
+        trace: AgentTrace,
+        groundingSourceCount: Int,
+    ) {
+        val toolNames = trace.toolCalls.joinToString(",") { it.tool }
+        logger.info(
+            "agent_turn sessionId={} outcome={} toolRounds={} tools=[{}] groundingSources={} errorType={} latencyMs={}",
+            sessionId,
+            trace.outcome,
+            trace.toolRounds,
+            toolNames,
+            groundingSourceCount,
+            trace.errorType ?: "none",
+            trace.latencyMillis,
+        )
+        if (config.logConversationContent) {
+            logger.info("agent_trace sessionId={} {}", sessionId, ProtocolJson.encodeToString(trace))
+        }
     }
 
     companion object {
         const val MAX_TOOL_ROUNDS = 5
-        const val STOP_NAVIGATION_TOOL = "stopNavigation"
+        const val MAX_QUERY_LENGTH = 2_000
+        const val MAX_REQUEST_ID_LENGTH = 128
+        const val MAX_CLIENT_TOOLS = 20
+        const val MAX_TOOL_NAME_LENGTH = 64
+        const val MAX_TOOL_DESCRIPTION_LENGTH = 4_000
+        const val MAX_SCHEMA_JSON_LENGTH = 16_384
+        private val TOOL_NAME_REGEX = Regex("^[A-Za-z_][A-Za-z0-9_.-]*$")
+
+        const val STATUS_NOT_EXECUTED = "NOT_EXECUTED"
+        const val ERROR_DEFERRED_FOR_LIVE_DATA = "DEFERRED_FOR_LIVE_DATA"
         const val UNFINISHED_MESSAGE = "Sorry, I couldn't finish that."
         const val NO_ANSWER_FALLBACK = "Sorry, I couldn't get an answer for that."
-        const val TOOLS_UNAVAILABLE_MESSAGE = "Navigation assistant tools are currently unavailable."
     }
 }

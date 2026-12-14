@@ -32,7 +32,6 @@ data class HealthResponse(
     val status: String = "ok",
     val model: String,
     val apiKeyConfigured: Boolean,
-    val authRequired: Boolean,
 )
 
 @Serializable
@@ -58,6 +57,7 @@ data class ClientToolDescriptor(
 
 @Serializable
 data class ChatStartRequest(
+    val requestId: String? = null,
     val query: String,
     val locale: String = "en-US",
     val timeZone: String = "UTC",
@@ -147,6 +147,7 @@ data class ChatTurnResponse(
     val answer: String? = null,
     val partnerActions: List<PartnerAction>? = null,
     val groundingSources: List<GroundingSource> = emptyList(),
+    val mapsGroundingFallback: Boolean = false,
     val trace: AgentTrace? = null,
     val errorCode: String? = null,
     val message: String? = null,
@@ -161,7 +162,6 @@ object TurnStatus {
 object ServerErrorCode {
     const val SESSION_EXPIRED = "SESSION_EXPIRED"
     const val INVALID_REQUEST = "INVALID_REQUEST"
-    const val UNAUTHORIZED = "UNAUTHORIZED"
     const val MODEL_ERROR = "MODEL_ERROR"
     const val API_KEY_MISSING = "API_KEY_MISSING"
 }

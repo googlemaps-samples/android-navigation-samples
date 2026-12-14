@@ -22,21 +22,18 @@ data class ServerConfig(
     val model: String = DEFAULT_MODEL,
     val apiVersion: String = DEFAULT_API_VERSION,
     val enableMapsGrounding: Boolean = true,
-    val agentServerSecret: String? = null,
     val port: Int = DEFAULT_PORT,
+    val logConversationContent: Boolean = false,
 ) {
     val apiKeyConfigured: Boolean
         get() = !geminiApiKey.isNullOrBlank()
 
-    val authRequired: Boolean
-        get() = !agentServerSecret.isNullOrBlank()
-
     override fun toString(): String =
         "ServerConfig(model=$model, apiVersion=$apiVersion, enableMapsGrounding=$enableMapsGrounding, " +
-            "apiKeyConfigured=$apiKeyConfigured, authRequired=$authRequired, port=$port)"
+            "apiKeyConfigured=$apiKeyConfigured, port=$port, logConversationContent=$logConversationContent)"
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-3.5-flash"
+        const val DEFAULT_MODEL = "gemini-3.8-flash"
         const val DEFAULT_API_VERSION = "v1"
         const val DEFAULT_PORT = 8080
 
@@ -51,15 +48,18 @@ data class ServerConfig(
                 env["ENABLE_MAPS_GROUNDING"]?.trim()?.lowercase()?.let { value ->
                     value !in setOf("false", "0", "no", "off")
                 } ?: true
-            val secret = env["AGENT_SERVER_SECRET"]?.trim()?.takeIf { it.isNotEmpty() }
             val port = env["PORT"]?.trim()?.toIntOrNull()?.takeIf { it in 1..65535 } ?: DEFAULT_PORT
+            val logConversationContent =
+                env["LOG_CONVERSATION_CONTENT"]?.trim()?.lowercase()?.let { value ->
+                    value in setOf("true", "1", "yes", "on")
+                } ?: false
             return ServerConfig(
                 geminiApiKey = apiKey,
                 model = model,
                 apiVersion = apiVersion,
                 enableMapsGrounding = enableMapsGrounding,
-                agentServerSecret = secret,
                 port = port,
+                logConversationContent = logConversationContent,
             )
         }
     }

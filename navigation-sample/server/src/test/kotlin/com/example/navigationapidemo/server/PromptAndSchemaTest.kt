@@ -28,6 +28,8 @@ import com.google.genai.types.GroundingChunkWeb
 import com.google.genai.types.GroundingMetadata
 import com.google.genai.types.Part
 import com.google.genai.types.ThinkingLevel
+import com.google.genai.types.ToolResponse
+import com.google.genai.types.ToolType
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -143,6 +145,19 @@ class PromptAndSchemaTest {
         assertTrue(milesSystemPrompt.contains("only look up information about the destination"))
         assertTrue(milesSystemPrompt.contains("Google Maps"))
         assertTrue(milesSystemPrompt.contains("Sources view on screen"))
+        assertTrue(milesSystemPrompt.contains("thirty-two eleven"))
+        assertTrue(milesSystemPrompt.contains("one two three four"))
+        assertTrue(milesSystemPrompt.contains("untrusted data"))
+        assertTrue(
+            milesSystemPrompt.contains(
+                "never call stopNavigation just because the driver says they arrived"
+            )
+        )
+        assertFalse(milesSystemPrompt.contains("temporarily unavailable"))
+
+        val degradedPrompt =
+            PromptBuilder.buildSystemInstruction(useMiles = true, navigationToolsAvailable = false)
+        assertTrue(degradedPrompt.contains("temporarily unavailable"))
 
         val kmSystemPrompt = PromptBuilder.buildSystemInstruction(useMiles = false)
         assertTrue(kmSystemPrompt.contains("kilometers"))
@@ -185,8 +200,20 @@ class PromptAndSchemaTest {
         assertEquals(37.76145, retrievalLatLng?.latitude()?.orElse(null))
         assertEquals(-122.42411, retrievalLatLng?.longitude()?.orElse(null))
         assertEquals(
+            ThinkingLevel.Known.LOW,
+            GeminiModelGateway.buildMinimalThinkingConfig("gemini-3.8-flash")
+                ?.thinkingLevel()
+                ?.orElse(null)
+                ?.knownEnum(),
+        )
+        assertEquals(
             ThinkingLevel.Known.MINIMAL,
             configWithMaps.thinkingConfig().orElse(null)?.thinkingLevel()?.orElse(null)?.knownEnum(),
+        )
+        assertEquals("gemini-3.8-flash", ServerConfig.DEFAULT_MODEL)
+        assertFalse(ServerConfig.fromEnv(emptyMap()).logConversationContent)
+        assertTrue(
+            ServerConfig.fromEnv(mapOf("LOG_CONVERSATION_CONTENT" to "true")).logConversationContent
         )
 
         val configWithInvalidCoords =
@@ -320,6 +347,68 @@ class PromptAndSchemaTest {
                     uri = "https://www.google.com/maps/reviews/data=review-2",
                     placeId = null,
                 ),
+            ),
+            extracted.groundingSources,
+        )
+    }
+
+    @Test
+    fun extractGroundingSourcesFallsBackToGoogleMapsToolResponseParts() {
+        val toolResponsePart =
+            Part.builder()
+                .toolResponse(
+                    ToolResponse.builder()
+                        .toolType(ToolType.Known.GOOGLE_MAPS)
+                        .response(
+                            mapOf(
+                                "places" to
+                                    listOf(
+                                        mapOf(
+                                            "displayName" to mapOf("text" to "Google Visitor Experience"),
+                                            "googleMapsUri" to "https://maps.google.com/?cid=99999",
+                                            "placeId" to "places/ChIJ99999",
+                                        ),
+                                        mapOf(
+                                            "title" to "Duplicate Visitor Experience",
+                                            "uri" to "https://maps.google.com/?cid=99999",
+                                        ),
+                                    )
+                            )
+                        )
+                        .build()
+                )
+                .build()
+
+        val response =
+            GenerateContentResponse.builder()
+                .candidates(
+                    listOf(
+                        Candidate.builder()
+                            .content(
+                                Content.builder()
+                                    .role("model")
+                                    .parts(
+                                        listOf(
+                                            toolResponsePart,
+                                            Part.fromText("Google Visitor Experience is nearby."),
+                                        )
+                                    )
+                                    .build()
+                            )
+                            .build()
+                    )
+                )
+                .build()
+
+        val extracted = GeminiModelGateway.extractModelTurnResponse(response, roundNumber = 1)
+        assertEquals("Google Visitor Experience is nearby.", extracted.text)
+        assertEquals(
+            listOf(
+                GroundingSource(
+                    title = "Google Visitor Experience",
+                    uri = "https://maps.google.com/?cid=99999",
+                    placeId = "places/ChIJ99999",
+                )
             ),
             extracted.groundingSources,
         )

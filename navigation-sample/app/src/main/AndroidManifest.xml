@@ -71,7 +71,7 @@
             android:exported="false"/>
         <activity
             android:name="com.example.navigationapidemo.agentic.AgenticNavActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection|keyboard"
             android:exported="false"
             android:theme="@style/AgenticNavTheme"/>
         <activity android:name="com.example.navigationapidemo.SplashScreenActivity"

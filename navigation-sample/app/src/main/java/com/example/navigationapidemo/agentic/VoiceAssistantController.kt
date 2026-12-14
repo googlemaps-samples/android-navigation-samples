@@ -43,6 +43,7 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Listener callbacks surfaced from [SpeechRecognizerPort]. */
@@ -57,6 +58,8 @@ interface SpeechRecognizerPort {
     fun setCallbacks(callbacks: SpeechRecognitionCallbacks)
 
     fun startListening(languageTag: String)
+
+    fun stopListening()
 
     fun cancel()
 
@@ -76,6 +79,8 @@ interface TextToSpeechPort {
 
 /** Thin abstraction over [AudioManager] focus transitions for offline JVM testing. */
 interface AudioFocusPort {
+    fun setOnAudioFocusChangeListener(listener: ((Int) -> Unit)?) = Unit
+
     fun requestExclusiveFocus(): Boolean
 
     fun abandonExclusiveFocus()
@@ -138,6 +143,7 @@ class VoiceAssistantController(
     private val languageTagProvider: () -> String = { Locale.getDefault().toLanguageTag() },
     initialAudioSettings: AudioGuidanceSettings = defaultAudioGuidanceSettings(),
     clearPendingMainPosts: () -> Unit = {},
+    private val listeningTimeoutMillis: Long = DEFAULT_LISTENING_TIMEOUT_MILLIS,
 ) : DefaultLifecycleObserver {
 
     constructor(
@@ -217,9 +223,13 @@ class VoiceAssistantController(
     private var registeredNavigator: NavigatorAudioPort? = null
     private var isGuidancePlaying: Boolean = false
     private var pendingAnswer: String? = null
+    private var holdsExclusiveFocus: Boolean = false
+    private var pausedForTransientAudioFocusLoss: Boolean = false
+    private var stopListeningRequested: Boolean = false
 
     private var speechRecognizer: SpeechRecognizerPort? = null
     private var activeQueryJob: Job? = null
+    private var listeningTimeoutJob: Job? = null
 
     private var utteranceSequence: Long = 0L
     private var currentUtteranceId: String? = null
@@ -259,6 +269,11 @@ class VoiceAssistantController(
                 postToMainThread { handleUtteranceFinished(utteranceId) }
             }
         }
+        audioFocusPort.setOnAudioFocusChangeListener { focusChange ->
+            if (!destroyed) {
+                postToMainThread { handleAudioFocusChanged(focusChange) }
+            }
+        }
     }
 
     fun attachNavigator(navigator: Navigator?) {
@@ -283,7 +298,13 @@ class VoiceAssistantController(
             registeredNavigator = current
             current?.addAudioGuidancePlaybackListener(playbackListener)
         }
-        if (current == null && pendingAnswer != null && _state == State.SPEAKING) {
+        if (
+            current == null &&
+                pendingAnswer != null &&
+                _state == State.SPEAKING &&
+                currentUtteranceId == null &&
+                !pausedForTransientAudioFocusLoss
+        ) {
             isGuidancePlaying = false
             speakPendingAnswer()
         }
@@ -316,7 +337,19 @@ class VoiceAssistantController(
         registerAudioGuidanceListenerIfNeeded()
         when (_state) {
             State.IDLE -> startListeningOrRequestPermission()
-            State.LISTENING -> cancelListening()
+            State.LISTENING -> {
+                if (!stopListeningRequested) {
+                    // First tap ends capture cleanly and submits already-spoken audio.
+                    stopListeningRequested = true
+                    speechRecognizer?.stopListening()
+                    startListeningWatchdog(
+                        minOf(listeningTimeoutMillis, FINALIZE_LISTENING_TIMEOUT_MILLIS)
+                    )
+                } else {
+                    // Second tap cancels immediately if recognition has not returned yet.
+                    cancelListening()
+                }
+            }
             State.THINKING -> Unit // Ignore taps while a request is in flight.
             State.SPEAKING -> {
                 // Barge-in: interrupt current TTS or held answer and immediately listen.
@@ -352,9 +385,31 @@ class VoiceAssistantController(
             onListeningErrorCallback?.invoke(SpeechRecognizer.ERROR_CLIENT)
             return
         }
+        if (!audioFocusPort.requestExclusiveFocus()) {
+            transitionTo(State.IDLE)
+            onListeningErrorCallback?.invoke(SpeechRecognizer.ERROR_AUDIO)
+            return
+        }
 
+        holdsExclusiveFocus = true
+        stopListeningRequested = false
         transitionTo(State.LISTENING)
+        startListeningWatchdog(listeningTimeoutMillis)
         recognizer.startListening(languageTagProvider())
+    }
+
+    private fun startListeningWatchdog(timeoutMillis: Long) {
+        listeningTimeoutJob?.cancel()
+        listeningTimeoutJob = null
+        if (timeoutMillis <= 0L) return
+        listeningTimeoutJob =
+            activeCoroutineScope?.launch {
+                delay(timeoutMillis)
+                if (!destroyed && _state == State.LISTENING) {
+                    cancelListening()
+                    onListeningErrorCallback?.invoke(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                }
+            }
     }
 
     private fun cancelListening() {
@@ -399,8 +454,16 @@ class VoiceAssistantController(
 
     private fun speakPendingAnswer() {
         val answer = pendingAnswer ?: return
+        if (!audioFocusPort.requestDuckFocus()) {
+            // Do not speak over an active call or denied audio focus; keep the text on screen.
+            currentUtteranceId = null
+            pendingAnswer = null
+            pausedForTransientAudioFocusLoss = false
+            transitionTo(State.IDLE)
+            return
+        }
+        pausedForTransientAudioFocusLoss = false
         transitionTo(State.SPEAKING)
-        audioFocusPort.requestDuckFocus()
 
         val utteranceId = "nav-assistant-${++utteranceSequence}"
         currentUtteranceId = utteranceId
@@ -423,8 +486,55 @@ class VoiceAssistantController(
                 ttsPort.stop()
                 audioFocusPort.abandonDuckFocus()
             }
-        } else if (pendingAnswer != null && _state == State.SPEAKING) {
+        } else if (
+            pendingAnswer != null &&
+                _state == State.SPEAKING &&
+                currentUtteranceId == null &&
+                !pausedForTransientAudioFocusLoss
+        ) {
             speakPendingAnswer()
+        }
+    }
+
+    private fun handleAudioFocusChanged(focusChange: Int) {
+        if (destroyed) return
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                if (_state == State.LISTENING) {
+                    cancelListening()
+                } else if (_state == State.SPEAKING) {
+                    stopSpeakingInternal()
+                    transitionTo(State.IDLE)
+                }
+            }
+
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                // While LISTENING, Android's out-of-process SpeechRecognizer requests transient
+                // exclusive focus as soon as startListening() begins, which triggers
+                // AUDIOFOCUS_LOSS_TRANSIENT on our exclusive focus request. Ignore it here so we do
+                // not cancel our own recognition session (real mic interruptions such as incoming
+                // calls terminate SpeechRecognizer via RecognitionListener.onError, and the
+                // listening watchdog bounds any hang).
+                if (_state == State.SPEAKING && currentUtteranceId != null) {
+                    // Pause active TTS until transient focus loss (such as a call) finishes.
+                    currentUtteranceId = null
+                    ttsPort.stop()
+                    pausedForTransientAudioFocusLoss = true
+                }
+            }
+
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (
+                    pausedForTransientAudioFocusLoss &&
+                        _state == State.SPEAKING &&
+                        pendingAnswer != null
+                ) {
+                    pausedForTransientAudioFocusLoss = false
+                    if (!isGuidancePlaying && currentUtteranceId == null) {
+                        speakPendingAnswer()
+                    }
+                }
+            }
         }
     }
 
@@ -434,6 +544,7 @@ class VoiceAssistantController(
         if (_state == State.SPEAKING) {
             currentUtteranceId = null
             pendingAnswer = null
+            pausedForTransientAudioFocusLoss = false
             audioFocusPort.abandonDuckFocus()
             transitionTo(State.IDLE)
         }
@@ -442,6 +553,7 @@ class VoiceAssistantController(
     private fun stopSpeakingInternal() {
         currentUtteranceId = null
         pendingAnswer = null
+        pausedForTransientAudioFocusLoss = false
         ttsPort.stop()
         audioFocusPort.abandonDuckFocus()
     }
@@ -463,13 +575,18 @@ class VoiceAssistantController(
         _state = newState
 
         if (!wasMuting && willMute) {
-            audioFocusPort.requestExclusiveFocus()
             val mutedSettings =
                 baselineAudioSettings.toBuilder().setGuidanceMode(GuidanceMode.SILENT).build()
             attachedNavigator?.setAudioGuidanceSettings(mutedSettings)
         } else if (wasMuting && !willMute) {
+            listeningTimeoutJob?.cancel()
+            listeningTimeoutJob = null
+            stopListeningRequested = false
             attachedNavigator?.setAudioGuidanceSettings(baselineAudioSettings)
-            audioFocusPort.abandonExclusiveFocus()
+            if (holdsExclusiveFocus) {
+                holdsExclusiveFocus = false
+                audioFocusPort.abandonExclusiveFocus()
+            }
         }
 
         onStateChangedCallback?.invoke(newState)
@@ -488,14 +605,22 @@ class VoiceAssistantController(
 
         activeQueryJob?.cancel()
         activeQueryJob = null
+        listeningTimeoutJob?.cancel()
+        listeningTimeoutJob = null
 
         val wasMuting = _state.mutesGuidance
         _state = State.IDLE
         currentUtteranceId = null
         pendingAnswer = null
+        pausedForTransientAudioFocusLoss = false
+        stopListeningRequested = false
 
+        audioFocusPort.setOnAudioFocusChangeListener(null)
         if (wasMuting) {
             attachedNavigator?.setAudioGuidanceSettings(baselineAudioSettings)
+        }
+        if (holdsExclusiveFocus) {
+            holdsExclusiveFocus = false
             audioFocusPort.abandonExclusiveFocus()
         }
         audioFocusPort.abandonDuckFocus()
@@ -520,6 +645,9 @@ class VoiceAssistantController(
     }
 
     companion object {
+        private const val DEFAULT_LISTENING_TIMEOUT_MILLIS = 12_000L
+        private const val FINALIZE_LISTENING_TIMEOUT_MILLIS = 4_000L
+
         fun defaultAudioGuidanceSettings(): AudioGuidanceSettings =
             AudioGuidanceSettings.builder()
                 .setGuidanceMode(GuidanceMode.VOICE_ALERTS_AND_GUIDANCE)
@@ -598,6 +726,10 @@ private class AndroidSpeechRecognizerPort(
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
             }
         delegate.startListening(intent)
+    }
+
+    override fun stopListening() {
+        delegate.stopListening()
     }
 
     override fun cancel() {
@@ -722,10 +854,18 @@ private class AndroidTextToSpeechPort(context: Context) : TextToSpeechPort {
 private class AndroidAudioFocusPort(context: Context) : AudioFocusPort {
     private val audioManager =
         context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { }
+    @Volatile private var onFocusChangeListener: ((Int) -> Unit)? = null
+    private val focusChangeListener =
+        AudioManager.OnAudioFocusChangeListener { focusChange ->
+            onFocusChangeListener?.invoke(focusChange)
+        }
 
     private var exclusiveRequest: AudioFocusRequest? = null
     private var duckRequest: AudioFocusRequest? = null
+
+    override fun setOnAudioFocusChangeListener(listener: ((Int) -> Unit)?) {
+        onFocusChangeListener = listener
+    }
 
     override fun requestExclusiveFocus(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

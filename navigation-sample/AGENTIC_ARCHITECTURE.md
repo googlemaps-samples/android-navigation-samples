@@ -1,6 +1,8 @@
-# Agentic Navigation SDK Reference Copilot Architecture
+# Navigation SDK Agentic Capabilities Architecture (Experimental)
 
-This document describes the client-server architecture, JSON HTTP relay contract, and safety invariants implemented across `:app` and `:server` for **Navigation SDK for Android v8.2.0**.
+> **Experimental APIs:** The Navigation SDK agentic tools API (`com.google.android.libraries.navigation.agentic`) and `Navigator.AudioGuidancePlaybackListener` are **Experimental** in **Navigation SDK for Android v8.2.0** and may change in future releases.
+
+This document describes the client-server architecture, JSON HTTP relay contract, and safety invariants implemented across `:app` and `:server` for the Navigation SDK Agentic Capabilities voice assistant sample.
 
 ---
 
@@ -17,25 +19,28 @@ sequenceDiagram
     participant Server as ":server (Ktor + AgentOrchestrator)"
     participant Gemini as "Gemini API (google-genai)"
 
-    Driver->>App: Push-to-talk ("I arrived, complete delivery")
+    Driver->>App: Push-to-talk ("I arrived, complete the delivery")
     App->>NavSDK: getToolDescriptors()
-    NavSDK-->>App: List of ToolDescriptor (kill-switch check)
-    App->>Server: POST /api/chat/start (query, locale, timeZone, nextStop, clientTools)
-    Server->>Gemini: generateContent(systemPrompt, userPrompt, clientTools + partnerTools, GoogleMaps)
-    Gemini-->>Server: Raw Content [thoughtSignature, getTripDetails, stopNavigation, completeTrip]
+    NavSDK-->>App: List of ToolDescriptor (may be empty if disabled)
+    App->>Server: POST /api/chat/start (requestId, query, locale, timeZone, nextStop, clientTools)
+    Server->>Gemini: generateContent(systemPrompt, userPrompt, clientTools + partnerTools, GoogleMaps + retrievalConfig)
+    Gemini-->>Server: Raw Content [thoughtSignature, getTripDetails, getLiveHeadingAndDistance, completeTrip]
 
-    Note over Server: Mixed round rule:<br/>1. Read-only server tool (getTripDetails) runs immediately.<br/>2. Side-effect server tool (completeTrip) is HELD.<br/>3. Raw SDK Content is stored verbatim in SessionStore.
+    Note over Server: Mixed round rule:<br/>1. Read-only server tool (getTripDetails) runs immediately.<br/>2. Side-effect server tool (completeTrip) is NOT executed in the mixed round.<br/>3. Raw SDK Content is stored verbatim in SessionStore.
 
-    Server-->>App: 200 OK NEEDS_TOOL_RESULTS (sessionId, round=1, toolCalls=[stopNavigation])
-    App->>NavSDK: execute(STOP_NAVIGATION, "{}")
-    NavSDK-->>App: ToolResult (or ToolExecutionException)
-    App->>Server: POST /api/chat/tool-results (sessionId, round=1, results=[stopNavigation])
+    Server-->>App: 200 OK NEEDS_TOOL_RESULTS (sessionId, round=1, toolCalls=[getLiveHeadingAndDistance])
+    App->>NavSDK: execute(GET_LIVE_HEADING_AND_DISTANCE, "{}")
+    NavSDK-->>App: ToolResult (remainingMeters=40, waypointSide="RIGHT")
+    App->>Server: POST /api/chat/tool-results (sessionId, round=1, results=[getLiveHeadingAndDistance])
 
-    Note over Server: On stopNavigation success -> execute held completeTrip.<br/>On stopNavigation failure -> SKIP completeTrip with error FunctionResponse.<br/>Assemble 1:1 FunctionResponse parts in original call order.
+    Note over Server: Held side-effect tool receives status=NOT_EXECUTED so Gemini<br/>reviews live navigation data first before re-issuing side effects.<br/>Assemble 1:1 FunctionResponse parts in original call order.
 
     Server->>Gemini: generateContent([userPrompt, verbatimModelContent, functionResponses])
+    Gemini-->>Server: Server-only round: [completeTrip] (or refusal if still far away)
+    Note over Server: Server-only round runs completeTrip immediately and continues looping.
+    Server->>Gemini: generateContent([..., completeTrip response])
     Gemini-->>Server: Final spoken text + groundingMetadata
-    Server-->>App: 200 OK DONE (answer, partnerActions, groundingSources, trace)
+    Server-->>App: 200 OK DONE (answer, partnerActions, groundingSources, mapsGroundingFallback, trace)
     App->>Driver: Speak answer via TTS (yielding to NavSDK voice guidance)
 ```
 
@@ -43,32 +48,32 @@ sequenceDiagram
 
 ## 2. JSON HTTP Relay Contract
 
-All requests and responses use `application/json`. When `AGENT_SERVER_SECRET` is configured (non-blank) on `:server`, every `/api/chat/*` request must include `X-Sample-Auth: <secret>`, verified via constant-time `MessageDigest.isEqual`.
+All requests and responses use `application/json`. For local development, `:server` binds to `127.0.0.1` only.
 
 ### `GET /health` -> `200 OK`
 ```json
 {
   "status": "ok",
-  "model": "gemini-3.5-flash",
-  "apiKeyConfigured": true,
-  "authRequired": false
+  "model": "gemini-3.8-flash",
+  "apiKeyConfigured": true
 }
 ```
-*(Never exposes API keys or auth secrets.)*
+*(Never exposes API keys.)*
 
 ### `POST /api/chat/start`
-Starts a fresh navigation turn so route/telemetry state is never stale.
+Starts a fresh navigation turn so route/telemetry state is never stale. Accepts an optional `requestId` for idempotent retry and resumption on transient timeout or HTTP `502` errors.
 
 Request:
 ```json
 {
+  "requestId": "c2f8c7a4-5d01-4a7e-a26d-02a9b5f9d321",
   "query": "Where is the drop-off gate and what is the gate code?",
   "locale": "en-US",
   "timeZone": "America/Los_Angeles",
   "nextStop": {
-    "name": "Tartine Bakery",
-    "latitude": 37.76145,
-    "longitude": -122.42411
+    "name": "Googleplex",
+    "latitude": 37.422,
+    "longitude": -122.08406
   },
   "clientTools": [
     {
@@ -119,17 +124,17 @@ Request:
   ]
 }
 ```
-When `ToolExecutor` fails with `ToolExecutionException`, `:app` sends:
+When `ToolExecutor` fails with `ToolExecutionException` (or the driver declines/times out the `stopNavigation` confirmation card), `:app` sends:
 ```json
 {
   "callId": "call-1",
   "name": "stopNavigation",
   "response": {
-    "errorCode": "NAVIGATION_NOT_ACTIVE",
-    "message": "Navigation is not active"
+    "status": "NOT_CONFIRMED",
+    "message": "Driver did not confirm stopping navigation. Navigation continues."
   },
-  "latencyMillis": 5,
-  "errorCode": "NAVIGATION_NOT_ACTIVE"
+  "latencyMillis": 8002,
+  "errorCode": "NOT_CONFIRMED"
 }
 ```
 
@@ -140,7 +145,7 @@ Completed response (`200 OK`):
   "round": 1,
   "status": "DONE",
   "outcome": "ANSWERED",
-  "answer": "The gate is 145 meters ahead on the right. Gate code is 1234.",
+  "answer": "The gate is 145 meters ahead on the right. Gate code is one two three four.",
   "partnerActions": [
     {
       "tool": "messagePassenger",
@@ -149,11 +154,12 @@ Completed response (`200 OK`):
   ],
   "groundingSources": [
     {
-      "title": "Tartine Bakery",
+      "title": "Googleplex",
       "uri": "https://maps.google.com/?cid=...",
       "placeId": "places/ChIJ..."
     }
   ],
+  "mapsGroundingFallback": false,
   "trace": {
     "query": "Where is the drop-off gate and what is the gate code?",
     "toolCalls": [
@@ -175,7 +181,7 @@ Completed response (`200 OK`):
     "toolRounds": 1,
     "pendingToolCalls": 0,
     "outcome": "ANSWERED",
-    "answer": "The gate is 145 meters ahead on the right. Gate code is 1234.",
+    "answer": "The gate is 145 meters ahead on the right. Gate code is one two three four.",
     "latencyMillis": 412
   }
 }
@@ -195,40 +201,45 @@ Completed response (`200 OK`):
 
 | HTTP Status | `errorCode` | Trigger |
 | :--- | :--- | :--- |
-| `400` | `INVALID_REQUEST` | Malformed JSON, blank query, mismatched `round`, or unexpected/missing `callId` |
-| `401` | `UNAUTHORIZED` | Missing or invalid `X-Sample-Auth` when `AGENT_SERVER_SECRET` is set |
+| `400` | `INVALID_REQUEST` | Malformed JSON, blank/oversized query, invalid/colliding `clientTools` or malformed `parameterSchemaJson`, mismatched `round`, or unexpected/missing `callId` |
 | `404` | `SESSION_EXPIRED` | Unknown `sessionId` or session evicted after 2-minute TTL |
-| `502` | `MODEL_ERROR` | Upstream Gemini API error |
+| `502` | `MODEL_ERROR` | Upstream Gemini API error (session preserved for safe 1x retry) |
 | `503` | `API_KEY_MISSING` | `GEMINI_API_KEY` (and fallback `GOOGLE_API_KEY`) not configured on `:server` |
 
 ---
 
 ## 3. Key Design Invariants
 
-### Raw `parametersJsonSchema` Passthrough
-`GeminiModelGateway.buildFunctionDeclaration` parses each uploaded `clientTool.parameterSchemaJson` into plain JSON objects (`Map`/`List`/primitives) and passes it straight to `FunctionDeclaration.builder().parametersJsonSchema(...)`. There is no custom flat-field schema converter, so future NavSDK tools—including tools with nested object or array schemas—work with zero server redeploy.
+### Raw `parametersJsonSchema` Passthrough & Request Validation
+`AgentOrchestrator.startTurn` validates query/schema bounds, rejects blank, duplicate, or server-colliding tool names, and parses each `clientTool.parameterSchemaJson` upfront via `GeminiModelGateway.buildFunctionDeclaration` (returning HTTP `400 INVALID_REQUEST` instead of `500` on malformed schemas). Valid schemas pass straight to `FunctionDeclaration.builder().parametersJsonSchema(...)` with no custom flat-field converter, so future Navigation SDK tools—including nested object or array schemas—work with zero server redeploy.
 
 ### Gemini 3 `thoughtSignature` & Verbatim Raw `Content` Retention
 `SessionState.history` retains the exact `com.google.genai.types.Content` instance returned by the SDK on every model turn. Never reconstruct model function-call turns from `name` and `args` alone, as doing so strips `Part.thoughtSignature()` bytes and causes Gemini 3 models to fail subsequent rounds with HTTP 400.
 
-### 1:1 Call-to-Response Matching & Side-Effect Ordering
-- Every `FunctionCall` emitted by Gemini in a round (read-only server tools, phone `ToolExecutor` tools, and held side-effect server tools) receives **exactly one** matching `FunctionResponse` part in the following `user` `Content`, preserving original call order.
-- When a round contains both phone tools and side-effect server tools (`messagePassenger`, `completeTrip`), `:server` runs read-only tools (`getTripDetails`) immediately but **holds** side-effect tools until `/api/chat/tool-results` arrives.
-- If `stopNavigation` fails (non-null `errorCode`), `:server` skips `completeTrip` and returns a `FunctionResponse` explaining why it was skipped, preventing inconsistent dispatch state.
+### 1:1 Call-to-Response Matching & Deferred Side Effects
+- Every `FunctionCall` emitted by Gemini in a round (read-only server tools, phone `ToolExecutor` tools, and deferred side-effect server tools) receives **exactly one** matching `FunctionResponse` part in the following `user` `Content`, preserving original call order.
+- When a round mixes phone tools with side-effect server tools (`messagePassenger`, `completeTrip`), `:server` runs read-only tools (`getTripDetails`) immediately and returns `status = "NOT_EXECUTED"` (`errorCode = "DEFERRED_FOR_LIVE_DATA"`) for the side-effect tools once phone results arrive. This ensures Gemini inspects live navigation data (such as remaining distance or ETA) before deciding whether to re-issue the side-effect tool in the following server-only round.
 - If a round contains only server tools, `:server` runs them immediately and continues looping within the same HTTP request without pausing.
 
-### Idempotent Retries, Loop Guard & In-Memory TTL
-- `:server` caches the response produced for each `(sessionId, round)` inside `SessionState.roundResponseCache` under a per-session lock. If `:app` hits a read timeout on `/api/chat/tool-results` and retries with the same `(sessionId, round)`, `:server` returns the cached response without duplicating `messagePassenger`/`completeTrip` side effects or invoking Gemini twice.
-- `MAX_TOOL_ROUNDS = 5` on `:server` (and `MAX_RELAY_ROUNDS = 6` on `:app`) guards against infinite tool loops and terminates cleanly with `outcome = UNFINISHED`.
-- `SessionStore` holds active turns in a `ConcurrentHashMap` with a **2-minute TTL** and lazy eviction. Because session state is in-process for local development, production multi-instance backends should replace `SessionStore` with Redis or another shared low-latency store.
+### Explicit Confirmation for Irreversible `stopNavigation`
+- Prompt rules reserve `stopNavigation` exclusively for explicit driver requests to end navigation (never for arrival phrases like `"I arrived"`, which only trigger `completeTrip` once close).
+- Before `:app` passes `stopNavigation` to `ToolExecutor.execute(...)`, `RemoteAgentClient` invokes `confirmStopNavigation`, which displays an on-screen confirmation overlay with an 8-second fail-safe countdown. If cancelled, dismissed, or timed out, `:app` returns `NOT_CONFIRMED` to `:server` without stopping navigation.
 
-### Kill-Switch Fallback
-When the Navigation SDK remote kill switch disables agentic tools, `ToolExecutor.getInstance().toolDescriptors` returns an empty list:
-1. `:app` (`RemoteAgentClient`) fast-fails locally without calling `:server`.
-2. `:server` (`AgentOrchestrator`) also enforces an empty `clientTools` guard and returns `DONE` (`NO_ANSWER`) without asking Gemini to guess navigation data.
+### Idempotent Retries, Bounded Timeouts & In-Memory TTL
+- `GeminiModelGateway` configures `HttpOptions` with a `10_000 ms` per-request timeout and `HttpRetryOptions(attempts = 2)` so slow upstream calls fail fast instead of exhausting the client's 25-second read budget.
+- `:server` caches responses per `requestId` on `/api/chat/start` (`round = 0`) and per `(sessionId, round)` on `/api/chat/tool-results` under a per-session lock, and preserves `resumableAfterRound` on `502 MODEL_ERROR`. `:app` performs one safe retry on `SocketTimeoutException` or HTTP `502` using the exact same `requestId` or `(sessionId, round)` without duplicating side effects.
+- `HttpUrlConnectionTransport` uses `suspendCancellableCoroutine` to disconnect the underlying socket off the main thread immediately when a coroutine is cancelled.
+- `MAX_TOOL_ROUNDS = 5` on `:server` (and `MAX_RELAY_ROUNDS = 6` on `:app`) guards against infinite tool loops and terminates cleanly with `outcome = UNFINISHED`.
+- `SessionStore` holds active turns in a `ConcurrentHashMap` with a **2-minute TTL** and lazy eviction. For multi-instance production backends, replace `SessionStore` with Redis or another shared low-latency store.
+
+### Graceful Degradation When Navigation Tools Are Unavailable
+When `ToolExecutor.getInstance().toolDescriptors` returns an empty list (for example, if Navigation SDK agentic tools are temporarily disabled via remote kill switch):
+1. `:app` still sends the turn to `:server` with `clientTools = []`.
+2. `:server` runs Gemini with partner tools (`PartnerTools.descriptors`) and Google Maps grounding while adding a system-prompt notice that live navigation tools are temporarily unavailable, so the assistant can still answer partner/destination questions without guessing ETAs or route data.
 
 ### Privacy, Grounding Attribution, & Security
+- **Privacy-Safe Default Logging:** `:server` logs metadata only (`sessionId`, `outcome`, `toolRounds`, tool names, `groundingSources` count, `errorType`, latency) at `INFO` by default; full `agent_trace` query/argument/answer JSON and source titles/URIs are only logged when `LOG_CONVERSATION_CONTENT=true` is explicitly enabled. On `:app`, default `agent_trace` logcat output is gated on `BuildConfig.DEBUG`.
+- **Voice & Text Data Flow:** Speech audio is sent to the device's configured Android speech recognition service (`SpeechRecognizer`); recognized text, `nextStop` context, and tool results are sent to `:server` and forwarded to the Gemini API.
 - **`Waypoint.getTitle()` PII Notice:** `RemoteAgentClient.nextStopFromNavigator` forwards `Waypoint.getTitle()` as `nextStop.name` to `:server` to assist Google Maps grounding (e.g., store entrances or landmarks). Production apps must avoid storing passenger PII (full names, phone numbers, apartment codes) inside `Waypoint.title`.
-- **Google Maps Grounding Attribution:** When `ENABLE_MAPS_GROUNDING=true`, `:server` attaches `Tool.googleMaps`, extracts Maps chunks (`title`, `uri`, `placeId`) and `placeAnswerSources.reviewSnippets` (`title`, `googleMapsUri`), deduplicates by `uri` across rounds, and returns `groundingSources` in every `DONE` response. `:app` keeps an in-memory-only session transcript (never persisted), displays the active Google Maps disclosure whenever grounded content is shown, and renders each clickable source (`Intent.ACTION_VIEW`) with compliant non-localized `"Google Maps"` attribution within 1 tap. Verify Google Maps Platform and Gemini API attribution/display requirements before launching publicly.
+- **Google Maps Grounding Attribution:** When `ENABLE_MAPS_GROUNDING=true`, `:server` attaches `Tool.googleMaps`, biases retrieval to `nextStop` via `ToolConfig.retrievalConfig(LatLng)`, extracts Maps chunks (`title`, `uri`, `placeId`), `placeAnswerSources.reviewSnippets` (`title`, `googleMapsUri`), and fallback `Part.toolResponse()` (`GOOGLE_MAPS`), deduplicates by `uri` across rounds, and returns `groundingSources` (plus `mapsGroundingFallback` if combined grounding fell back) in every `DONE` response. `:app` keeps an in-memory-only session transcript (never persisted), renders the companion card via `NavigationView.setCustomControl(..., CustomControlPosition.FOOTER)`, displays the active Google Maps disclosure whenever grounded content is shown, and renders each clickable source (`Intent.ACTION_VIEW`) with compliant non-localized `"Google Maps"` attribution within 1 tap.
 - **No LLM Keys in `:app`:** Only `:server` holds `GEMINI_API_KEY`. Debug builds allow cleartext HTTP exclusively to `10.0.2.2`, `127.0.0.1`, and `localhost`; release builds require HTTPS.
-

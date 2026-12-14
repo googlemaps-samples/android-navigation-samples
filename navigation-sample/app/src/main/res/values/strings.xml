@@ -48,7 +48,7 @@
     <string name="select_layout_delegate_prompt">Select Layout Delegate</string>
     <string name="select_layout_delegate_title">Select Layout Delegate</string>
 
-    <!-- Agentic Navigation Copilot -->
+    <!-- Navigation SDK Agentic Capabilities -->
     <string name="assistant_start_demo_route">Start Demo Route</string>
     <string name="assistant_server_checking">Checking assistant server…</string>
     <string name="assistant_server_online_fmt">Server online (%1$s)</string>
@@ -77,4 +77,8 @@
     <string name="assistant_source_row_cd_fmt">%1$s, Google Maps</string>
     <string name="assistant_open_source_error">Unable to open source link.</string>
     <string name="assistant_partner_actions_fmt">Actions: %1$s</string>
+    <string name="assistant_stop_nav_confirm_title">Stop navigation?</string>
+    <string name="assistant_stop_nav_confirm_body">This will end turn-by-turn guidance and clear your current route.</string>
+    <string name="assistant_stop_nav_confirm_action">Stop Navigation</string>
+    <string name="assistant_stop_nav_confirm_cancel_fmt">Cancel (%1$ds)</string>
 </resources>

@@ -46,11 +46,13 @@ class SessionState(
     val toolDeclarations: List<ClientToolDescriptor>,
     val history: MutableList<Content>,
     val nextStop: NextStopContext? = null,
+    val requestId: String? = null,
 ) {
     val lock: Any = Any()
     var pendingRound: PendingRoundState? = null
     var resumableAfterRound: Int? = null
     var toolRoundsExecuted: Int = 0
+    var mapsGroundingFallback: Boolean = false
     val partnerActions: MutableList<PartnerAction> = mutableListOf()
     private val groundingSourcesByUri: LinkedHashMap<String, GroundingSource> = linkedMapOf()
     val groundingSources: List<GroundingSource>
@@ -85,11 +87,53 @@ class SessionStore(
     private val clock: Clock = Clock.systemUTC(),
 ) {
     private val sessions = ConcurrentHashMap<String, SessionState>()
+    private val sessionsByRequestId = ConcurrentHashMap<String, SessionState>()
 
     fun put(session: SessionState) {
         evictExpired()
         session.lastTouchedAtMillis = clock.millis()
         sessions[session.sessionId] = session
+        session.requestId?.takeIf { it.isNotBlank() }?.let { requestId ->
+            sessionsByRequestId[requestId] = session
+        }
+    }
+
+    /**
+     * Atomically returns an active session already associated with [requestId], or registers and
+     * returns a new session produced by [factory].
+     */
+    fun getOrPutByRequestId(requestId: String?, factory: () -> SessionState): SessionState {
+        evictExpired()
+        val normalizedRequestId = requestId?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedRequestId == null) {
+            val created = factory()
+            put(created)
+            return created
+        }
+
+        val now = clock.millis()
+        val existing = sessionsByRequestId[normalizedRequestId]
+        if (existing != null) {
+            if (!isExpired(existing, now)) {
+                existing.lastTouchedAtMillis = now
+                return existing
+            }
+            sessionsByRequestId.remove(normalizedRequestId, existing)
+            sessions.remove(existing.sessionId, existing)
+        }
+
+        val candidate = factory()
+        candidate.lastTouchedAtMillis = now
+        val raced = sessionsByRequestId.putIfAbsent(normalizedRequestId, candidate)
+        if (raced != null && !isExpired(raced, now)) {
+            raced.lastTouchedAtMillis = now
+            return raced
+        }
+        if (raced != null) {
+            sessionsByRequestId[normalizedRequestId] = candidate
+        }
+        sessions[candidate.sessionId] = candidate
+        return candidate
     }
 
     fun get(sessionId: String): SessionState? {
@@ -97,6 +141,19 @@ class SessionStore(
         val session = sessions[sessionId] ?: return null
         if (isExpired(session, clock.millis())) {
             sessions.remove(sessionId, session)
+            session.requestId?.let { sessionsByRequestId.remove(it, session) }
+            return null
+        }
+        session.lastTouchedAtMillis = clock.millis()
+        return session
+    }
+
+    fun getByRequestId(requestId: String): SessionState? {
+        evictExpired()
+        val session = sessionsByRequestId[requestId] ?: return null
+        if (isExpired(session, clock.millis())) {
+            sessionsByRequestId.remove(requestId, session)
+            sessions.remove(session.sessionId, session)
             return null
         }
         session.lastTouchedAtMillis = clock.millis()
@@ -110,6 +167,14 @@ class SessionStore(
             val entry = iterator.next()
             if (isExpired(entry.value, now)) {
                 iterator.remove()
+                entry.value.requestId?.let { sessionsByRequestId.remove(it, entry.value) }
+            }
+        }
+        val reqIterator = sessionsByRequestId.entries.iterator()
+        while (reqIterator.hasNext()) {
+            val entry = reqIterator.next()
+            if (isExpired(entry.value, now)) {
+                reqIterator.remove()
             }
         }
     }
