@@ -14,15 +14,17 @@
  See the License for the specific language governing permissions and
  limitations under the License.
 -->
-<!-- Placed via navView.setCustomControl(..., CustomControlPosition.FOOTER) so NavigationView
-     adjusts bottom attribution and controls cleanly across screen sizes. -->
+<!-- Placed inside AgenticNavigationLayoutDelegate above the ETA card / prompt card so the
+     mic row, Google logo / Re-center button, and camera viewport shift cleanly above it. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/agentic_answer_card_container"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:paddingHorizontal="12dp"
-    android:paddingVertical="6dp">
+    android:paddingVertical="6dp"
+    android:visibility="gone">
 
     <LinearLayout
         android:id="@+id/agentic_answer_banner"

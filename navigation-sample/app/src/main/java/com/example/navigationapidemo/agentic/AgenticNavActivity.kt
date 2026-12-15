@@ -31,7 +31,6 @@ import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -56,7 +55,6 @@ import com.google.android.gms.maps.GoogleMap
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.Marker
 import com.google.android.gms.maps.model.MarkerOptions
-import com.google.android.libraries.navigation.CustomControlPosition
 import com.google.android.libraries.navigation.NavigationApi
 import com.google.android.libraries.navigation.NavigationApi.NavigatorListener
 import com.google.android.libraries.navigation.NavigationView
@@ -99,8 +97,10 @@ class AgenticNavActivity : AppCompatActivity() {
     private lateinit var transcriptPillButton: TextView
     private lateinit var assistantButton: VoiceAssistantButton
     private lateinit var stopConfirmOverlay: View
+    private lateinit var stopConfirmCard: View
     private lateinit var stopConfirmCancelButton: Button
     private lateinit var stopConfirmAcceptButton: Button
+    private lateinit var layoutDelegate: AgenticNavigationLayoutDelegate
     private lateinit var transcriptOverlay: View
     private lateinit var transcriptScrim: View
     private lateinit var transcriptCloseButton: TextView
@@ -118,9 +118,6 @@ class AgenticNavActivity : AppCompatActivity() {
     private var wasGuidanceRunning: Boolean = false
     private var hasArrivedCurrentRoute: Boolean = false
     private var arrivalListener: Navigator.ArrivalListener? = null
-    private var isMicControlAttached: Boolean = false
-    private var isAnswerFooterAttached: Boolean = false
-    private var isAnswerCardVisible: Boolean = false
     private var pendingStopConfirmContinuation: CancellableContinuation<Boolean>? = null
     private var stopConfirmCountdownJob: Job? = null
     // In-memory-only session transcript (never persisted to disk, SharedPreferences, or Bundle).
@@ -162,9 +159,6 @@ class AgenticNavActivity : AppCompatActivity() {
         topControlsRow = findViewById(R.id.agentic_top_controls_row)
         serverStatusView = findViewById(R.id.agentic_server_status)
         startDemoRouteButton = findViewById(R.id.agentic_start_demo_route)
-        stopConfirmOverlay = findViewById(R.id.agentic_stop_confirm_overlay)
-        stopConfirmCancelButton = findViewById(R.id.agentic_stop_confirm_cancel)
-        stopConfirmAcceptButton = findViewById(R.id.agentic_stop_confirm_accept)
         transcriptOverlay = findViewById(R.id.agentic_transcript_overlay)
         transcriptScrim = findViewById(R.id.agentic_transcript_scrim)
         transcriptCloseButton = findViewById(R.id.agentic_transcript_close_button)
@@ -188,10 +182,22 @@ class AgenticNavActivity : AppCompatActivity() {
         sourcesToggleView = answerFooterView.findViewById(R.id.agentic_sources_toggle)
         sourcesContainer = answerFooterView.findViewById(R.id.agentic_sources_container)
 
+        stopConfirmOverlay = inflater.inflate(R.layout.view_agentic_stop_confirm, navView, false)
+        stopConfirmCard = stopConfirmOverlay.findViewById(R.id.agentic_stop_confirm_card)
+        stopConfirmCancelButton = stopConfirmOverlay.findViewById(R.id.agentic_stop_confirm_cancel)
+        stopConfirmAcceptButton = stopConfirmOverlay.findViewById(R.id.agentic_stop_confirm_accept)
+
         applyDisplayCutoutInsets(
             transcriptSheet = findViewById(R.id.agentic_transcript_sheet),
         )
 
+        layoutDelegate =
+            AgenticNavigationLayoutDelegate(
+                micControlView = micControlView,
+                answerCardView = answerFooterView,
+                stopConfirmOverlay = stopConfirmOverlay,
+            )
+        navView.setLayoutDelegate(layoutDelegate)
         navView.onCreate(savedInstanceState)
 
         setupAgentAndVoiceController()
@@ -285,7 +291,7 @@ class AgenticNavActivity : AppCompatActivity() {
         transcriptScrim.setOnClickListener { closeTranscriptOverlay() }
         transcriptCloseButton.setOnClickListener { closeTranscriptOverlay() }
         stopConfirmOverlay.setOnClickListener { resolveStopNavigationConfirmation(false) }
-        findViewById<View>(R.id.agentic_stop_confirm_card).setOnClickListener {
+        stopConfirmCard.setOnClickListener {
             // Keep taps on the confirmation card from dismissing via the scrim.
         }
         stopConfirmCancelButton.setOnClickListener { resolveStopNavigationConfirmation(false) }
@@ -428,7 +434,7 @@ class AgenticNavActivity : AppCompatActivity() {
         val showButton =
             guidanceRunning || voiceController.state != VoiceAssistantController.State.IDLE
         assistantButton.visibility = if (showButton) View.VISIBLE else View.GONE
-        syncMicCustomControl()
+        syncMicControlVisibility()
 
         if (wasGuidanceRunning && !guidanceRunning) {
             wasGuidanceRunning = false
@@ -438,48 +444,20 @@ class AgenticNavActivity : AppCompatActivity() {
         }
     }
 
-    private fun syncMicCustomControl() {
-        val shouldAttach =
+    private fun syncMicControlVisibility() {
+        val shouldShow =
             assistantButton.visibility == View.VISIBLE ||
                 transcriptPillButton.visibility == View.VISIBLE
-        if (shouldAttach && !isMicControlAttached) {
-            (micControlView.parent as? ViewGroup)?.removeView(micControlView)
-            navView.setCustomControl(micControlView, CustomControlPosition.BOTTOM_START_BELOW)
-            isMicControlAttached = true
-        } else if (!shouldAttach && isMicControlAttached) {
-            navView.setCustomControl(null, CustomControlPosition.BOTTOM_START_BELOW)
-            isMicControlAttached = false
-        }
+        micControlView.visibility = if (shouldShow) View.VISIBLE else View.GONE
     }
 
-    private fun attachAnswerFooter() {
-        isAnswerCardVisible = true
-        if (!isAnswerFooterAttached) {
-            (answerFooterView.parent as? ViewGroup)?.removeView(answerFooterView)
-            navView.setCustomControl(answerFooterView, CustomControlPosition.FOOTER)
-            isAnswerFooterAttached = true
-        }
+    private fun showAnswerCard() {
+        answerFooterView.visibility = View.VISIBLE
     }
 
     private fun hideCompanionCard() {
-        isAnswerCardVisible = false
-        if (isAnswerFooterAttached) {
-            navView.setCustomControl(null, CustomControlPosition.FOOTER)
-            isAnswerFooterAttached = false
-        }
+        answerFooterView.visibility = View.GONE
         updateTranscriptEntryPoints()
-    }
-
-    private fun detachCustomControls() {
-        if (isMicControlAttached) {
-            navView.setCustomControl(null, CustomControlPosition.BOTTOM_START_BELOW)
-            isMicControlAttached = false
-        }
-        if (isAnswerFooterAttached) {
-            navView.setCustomControl(null, CustomControlPosition.FOOTER)
-            isAnswerFooterAttached = false
-        }
-        isAnswerCardVisible = false
     }
 
     private fun resetDemoScreenAfterTripCompleted() {
@@ -565,7 +543,7 @@ class AgenticNavActivity : AppCompatActivity() {
             sourcesContainer.visibility = View.GONE
         }
 
-        attachAnswerFooter()
+        showAnswerCard()
         updateTranscriptEntryPoints()
     }
 
@@ -585,16 +563,18 @@ class AgenticNavActivity : AppCompatActivity() {
         if (count <= 0) {
             openTranscriptButton.visibility = View.GONE
             transcriptPillButton.visibility = View.GONE
-            syncMicCustomControl()
+            syncMicControlVisibility()
             return
         }
         val label = getString(R.string.assistant_transcript_button_fmt, count)
         openTranscriptButton.text = label
         openTranscriptButton.visibility = View.VISIBLE
         transcriptPillButton.text = label
-        val showPill = !isAnswerCardVisible && transcriptOverlay.visibility != View.VISIBLE
+        val showPill =
+            answerFooterView.visibility != View.VISIBLE &&
+                transcriptOverlay.visibility != View.VISIBLE
         transcriptPillButton.visibility = if (showPill) View.VISIBLE else View.GONE
-        syncMicCustomControl()
+        syncMicControlVisibility()
     }
 
     private fun openTranscriptOverlay() {
@@ -631,6 +611,7 @@ class AgenticNavActivity : AppCompatActivity() {
                         STOP_CONFIRM_TIMEOUT_SECONDS,
                     )
                 stopConfirmOverlay.visibility = View.VISIBLE
+                layoutDelegate.bringStopConfirmOverlayToFront()
                 updateOverlayBackCallback()
 
                 stopConfirmCountdownJob =
@@ -942,7 +923,8 @@ class AgenticNavActivity : AppCompatActivity() {
         resetSessionTranscript()
         assistantButton.visibility = View.GONE
         transcriptPillButton.visibility = View.GONE
-        detachCustomControls()
+        micControlView.visibility = View.GONE
+        answerFooterView.visibility = View.GONE
 
         originMarker?.remove()
         originMarker = null

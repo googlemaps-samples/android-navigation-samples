@@ -14,17 +14,19 @@
  See the License for the specific language governing permissions and
  limitations under the License.
 -->
-<!-- Placed via navView.setCustomControl(..., CustomControlPosition.BOTTOM_START_BELOW) so
-     NavigationView shifts the Google logo and Re-center button above it without overlap. -->
+<!-- Placed inside AgenticNavigationLayoutDelegate below UiState.googleLogo so the Google logo
+     and Re-center button always sit cleanly above the mic row without overlap. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/agentic_mic_control_container"
     android:layout_width="wrap_content"
     android:layout_height="wrap_content"
     android:clipChildren="false"
     android:clipToPadding="false"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:padding="8dp">
+    android:padding="8dp"
+    android:visibility="gone">
 
     <com.example.navigationapidemo.agentic.VoiceAssistantButton
         android:id="@+id/agentic_voice_button"

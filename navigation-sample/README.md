@@ -53,7 +53,7 @@ This project uses Gradle Version Catalogs. To update the Navigation SDK or Place
 
 The **Navigation SDK Agentic Capabilities** sample (`AgenticNavActivity`) demonstrates a hands-free in-car voice assistant built as a two-module Gradle project:
 
-- **`:app`** (`com.example.navigationapidemo`, Android Views): runs live turn-by-turn navigation, Navigation SDK `ToolExecutor` (7 built-in tools), `SpeechRecognizer`, `TextToSpeech`, `AudioManager` focus management, `Navigator.AudioGuidancePlaybackListener` yielding, `NavigationView` custom controls for the push-to-talk mic and companion reply card, and an on-screen confirmation prompt before `stopNavigation`. **Holds zero LLM API keys.**
+- **`:app`** (`com.example.navigationapidemo`, Android Views): runs live turn-by-turn navigation, Navigation SDK `ToolExecutor` (7 built-in tools), `SpeechRecognizer`, `TextToSpeech`, `AudioManager` focus management, `Navigator.AudioGuidancePlaybackListener` yielding, and a `NavigationLayoutDelegate` (`AgenticNavigationLayoutDelegate`) that places the push-to-talk mic, companion reply card, and `stopNavigation` confirmation overlay alongside the Google logo / Re-center button and camera viewport. **Holds zero LLM API keys.**
 - **`:server`** (Kotlin JVM targeting Java 17, Ktor Netty, official `com.google.genai:google-genai`): owns `GEMINI_API_KEY` and Gemini API calls, forwards raw Navigation SDK JSON schemas via `parametersJsonSchema`, enables Google Maps grounding alongside function calling, runs mock partner tools (`getTripDetails`, `messagePassenger`, `completeTrip`), and relays phone tool calls back to `:app` over JSON HTTP.
 
 For protocol payloads and design details, see [AGENTIC_ARCHITECTURE.md](AGENTIC_ARCHITECTURE.md).
@@ -126,7 +126,7 @@ Keep the default `AGENT_SERVER_URL` (`http://10.0.2.2:8080`, used automatically 
 1. Open **`AgenticNavActivity`** from the demo list (and accept the Navigation SDK Terms dialog on first run).
 2. Confirm the top status bar reports the server is online.
 3. Tap **`Start Demo Route`** to start a simulated single-stop `LatLng` route in Mountain View to **Googleplex** (using a `LatLng` waypoint ensures `waypointSide` populates even for testers outside the US).
-4. Tap the microphone button (placed via `NavigationView.setCustomControl(..., CustomControlPosition.BOTTOM_START_BELOW)`) to exercise the voice assistant tools. Tap again while listening to submit what you said immediately, or tap a second time to cancel:
+4. Tap the microphone button (placed inside `AgenticNavigationLayoutDelegate` below `UiState.googleLogo` so the Google logo and Re-center button sit cleanly above it) to exercise the voice assistant tools. Tap again while listening to submit what you said immediately, or tap a second time to cancel:
    - **CUJ 1 — Arrival, Gate & Drop-off Context:**
      - *"Where is the drop-off gate and what is the gate code?"* (combines `getLiveHeadingAndDistance`, `getTripDetails`, and Google Maps grounding)
      - *"I arrived, complete the delivery."* (checks remaining distance via `getLiveHeadingAndDistance`, then calls `completeTrip` once close; navigation guidance ends via arrival or an explicit stop request)
@@ -184,7 +184,7 @@ export ENABLE_MAPS_GROUNDING=false
 
 #### Android Companion UI & Attribution (`:app`)
 - **In-memory-only session transcript & debug-only logging:** `AgentTranscriptStore` holds turns strictly in memory for the current navigation session and is never persisted to disk, `SharedPreferences`, or saved instance state (cleared when a new demo route starts or `AgenticNavActivity` is destroyed). `:app` only writes `agent_trace` to logcat in debug builds (`BuildConfig.DEBUG`), and `:server` logs metadata only (`sessionId`, outcome, tool names, source count, latency) at `INFO` unless `LOG_CONVERSATION_CONTENT=true` is explicitly set.
-- **Companion footer card & 1-tap expandable transcript:** Displays the verbatim assistant reply in a `NavigationView` custom footer control (`CustomControlPosition.FOOTER`) with 1-tap access to both an expandable **Sources** list directly below any grounded reply and the full **Session Transcript** overlay.
+- **Companion reply card & 1-tap expandable transcript:** Displays the verbatim assistant reply inside `AgenticNavigationLayoutDelegate` (above the ETA / prompt card, shifting the mic row, Google logo / Re-center button, and camera viewport cleanly above it) with 1-tap access to both an expandable **Sources** list directly below any grounded reply and the full **Session Transcript** overlay.
 - **Active disclosure:** Whenever Maps-grounded content is shown (in both the compact card and the transcript view), `:app` displays:
   > *"AI-generated answers may include information from Google Maps. View sources below."*
 - **Source rows & Google Maps branding:** Each grounded source displays the server-returned title alongside the non-localized `"Google Maps"` attribution string (`strings.xml` `translatable="false"`, single-line/no-wrap, Roboto/`sans-serif`, normal style, weight 400, 12sp, `#FFFFFF` on dark `#2D2E31` surface exceeding 4.5:1 contrast) and opens `source.uri` via `Intent(Intent.ACTION_VIEW, Uri.parse(uri))`.
