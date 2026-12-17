@@ -51,7 +51,7 @@ class NavigationVisualTest : BaseVisualTest() {
       scenario.onActivity { activity ->
         val listView = activity.findViewById<ListView>(R.id.list_view)
         assertThat(listView).isNotNull()
-        assertThat(listView.adapter.count).isEqualTo(3)
+        assertThat(listView.adapter.count).isEqualTo(4)
       }
       val screenshotBitmap = captureScreenshot("navigation_sample_main_chooser.png")
       verifyScreenshotWithGoldenFallback(
@@ -59,8 +59,8 @@ class NavigationVisualTest : BaseVisualTest() {
         screenshotBitmap = screenshotBitmap,
         prompt =
           "Verify that the NavSDK Navigation Sample launcher screen is visible with " +
-            "entries for NavViewActivity, NavFragmentActivity, and SwappingMapAndNavActivity, " +
-            "and reply PASSED if all criteria are met.",
+            "entries for NavViewActivity, NavFragmentActivity, SwappingMapAndNavActivity, " +
+            "and AgenticNavActivity, and reply PASSED if all criteria are met.",
         tolerancePercent = 2.0,
       )
     }
