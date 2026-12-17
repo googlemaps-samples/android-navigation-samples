@@ -39,10 +39,11 @@ import com.google.android.libraries.navigation.layoutcustomization.UiState
  * [NavigationLayoutDelegate] for [AgenticNavActivity] using the Navigation SDK Layout Customization
  * framework instead of legacy `setCustomControl`.
  *
- * Hosts the voice assistant mic row, companion reply card, and stop-navigation confirmation overlay
- * alongside Navigation SDK UI elements (`viewport`, `googleLogo` / Re-center button, `turnCard`,
- * `etaCard`, side buttons, and SDK prompts) so attribution, Re-center, and camera framing adjust
- * cleanly without overlap across screen sizes and orientations.
+ * Anchors Navigation SDK's `googleLogo` / Re-center button directly above the active prompt or
+ * `etaCard` at the bottom-start corner so assistant UI cannot push attribution off-screen or under
+ * `turnCard`. In wide mode, the mic row and companion reply card sit in the end half with the
+ * camera `viewport` above them; in portrait mode, they stack above `googleLogo` with their height
+ * constrained below [headerNominalHeightDp]. Also hosts the stop-navigation confirmation overlay.
  */
 class AgenticNavigationLayoutDelegate(
     private val micControlView: View,
@@ -340,136 +341,16 @@ class AgenticNavigationLayoutDelegate(
         val logoId = uiState.googleLogo.id
         val answerId = answerCardView.id
         val micId = micControlView.id
+        val micReservePx = dpToPx(MIC_ROW_RESERVED_HEIGHT_DP, context)
 
-        if (guidanceState != null && isWideMode) {
-            // Wide mode / landscape: left half holds cards & assistant controls; right half holds
-            // the unobscured camera viewport and end-side navigation buttons.
+        if (isWideMode) {
+            // Wide mode / landscape: left half holds Navigation SDK cards, prompts, and googleLogo /
+            // Re-center anchored directly at bottom-start; right half holds the assistant reply card,
+            // mic row, side buttons, and the camera viewport above them.
+            val topMarginPx =
+                if (guidanceState == null) dpToPx(NAV_READY_TOP_BAR_HEIGHT_DP, context) else 0
             constraintSet.create(halfGuidelineId, ConstraintSet.VERTICAL_GUIDELINE)
             constraintSet.setGuidelinePercent(halfGuidelineId, 0.5f)
-
-            constraintSet.clearAnchors(guidanceState.turnCard.id)
-            constraintSet.connect(
-                guidanceState.turnCard.id,
-                ConstraintSet.TOP,
-                ConstraintSet.PARENT_ID,
-                ConstraintSet.TOP,
-            )
-            constraintSet.connect(
-                guidanceState.turnCard.id,
-                ConstraintSet.START,
-                ConstraintSet.PARENT_ID,
-                ConstraintSet.START,
-            )
-
-            constraintSet.clearAnchors(guidanceState.etaCard.id)
-            constraintSet.connect(
-                guidanceState.etaCard.id,
-                ConstraintSet.START,
-                ConstraintSet.PARENT_ID,
-                ConstraintSet.START,
-            )
-            constraintSet.connect(
-                guidanceState.etaCard.id,
-                ConstraintSet.BOTTOM,
-                ConstraintSet.PARENT_ID,
-                ConstraintSet.BOTTOM,
-            )
-
-            val bottomAnchorId =
-                if (prompt != null) {
-                    constraintSet.clearAnchors(prompt.id)
-                    constraintSet.connect(
-                        prompt.id,
-                        ConstraintSet.START,
-                        ConstraintSet.PARENT_ID,
-                        ConstraintSet.START,
-                    )
-                    constraintSet.connect(
-                        prompt.id,
-                        ConstraintSet.BOTTOM,
-                        ConstraintSet.PARENT_ID,
-                        ConstraintSet.BOTTOM,
-                    )
-                    prompt.id
-                } else {
-                    guidanceState.etaCard.id
-                }
-
-            constraintSet.clearAnchors(answerId)
-            constraintSet.connect(
-                answerId,
-                ConstraintSet.START,
-                ConstraintSet.PARENT_ID,
-                ConstraintSet.START,
-            )
-            constraintSet.connect(answerId, ConstraintSet.END, halfGuidelineId, ConstraintSet.START)
-            constraintSet.connect(answerId, ConstraintSet.BOTTOM, bottomAnchorId, ConstraintSet.TOP)
-            constraintSet.constrainWidth(answerId, ConstraintSet.MATCH_CONSTRAINT)
-            constraintSet.constrainHeight(answerId, ConstraintSet.WRAP_CONTENT)
-
-            constraintSet.clearAnchors(micId)
-            constraintSet.connect(
-                micId,
-                ConstraintSet.START,
-                ConstraintSet.PARENT_ID,
-                ConstraintSet.START,
-            )
-            constraintSet.connect(micId, ConstraintSet.BOTTOM, answerId, ConstraintSet.TOP)
-            constraintSet.constrainWidth(micId, ConstraintSet.WRAP_CONTENT)
-            constraintSet.constrainHeight(micId, ConstraintSet.WRAP_CONTENT)
-
-            constraintSet.clearAnchors(logoId)
-            constraintSet.connect(
-                logoId,
-                ConstraintSet.START,
-                ConstraintSet.PARENT_ID,
-                ConstraintSet.START,
-            )
-            constraintSet.connect(logoId, ConstraintSet.BOTTOM, micId, ConstraintSet.TOP)
-
-            constraintSet.clearAnchors(viewportId)
-            constraintSet.connect(viewportId, ConstraintSet.START, halfGuidelineId, ConstraintSet.START)
-            constraintSet.connect(viewportId, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP)
-            constraintSet.connect(viewportId, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
-            constraintSet.connect(
-                viewportId,
-                ConstraintSet.BOTTOM,
-                ConstraintSet.PARENT_ID,
-                ConstraintSet.BOTTOM,
-            )
-            constraintSet.constrainWidth(viewportId, ConstraintSet.MATCH_CONSTRAINT)
-            constraintSet.constrainHeight(viewportId, ConstraintSet.MATCH_CONSTRAINT)
-
-            constraintSet.clearAnchors(buttonsContainerId)
-            constraintSet.connect(
-                buttonsContainerId,
-                ConstraintSet.TOP,
-                ConstraintSet.PARENT_ID,
-                ConstraintSet.TOP,
-            )
-            constraintSet.connect(
-                buttonsContainerId,
-                ConstraintSet.BOTTOM,
-                ConstraintSet.PARENT_ID,
-                ConstraintSet.BOTTOM,
-            )
-            constraintSet.connect(
-                buttonsContainerId,
-                ConstraintSet.END,
-                ConstraintSet.PARENT_ID,
-                ConstraintSet.END,
-            )
-            constraintSet.constrainWidth(buttonsContainerId, ConstraintSet.WRAP_CONTENT)
-            constraintSet.constrainHeight(buttonsContainerId, ConstraintSet.MATCH_CONSTRAINT)
-        } else {
-            // Portrait (active guidance or navigation ready):
-            // Bottom stack (bottom to top):
-            //   1. ETA card / SDK prompt card (when active)
-            //   2. Assistant companion answer card (when visible)
-            //   3. Mic button + Transcript pill (when visible)
-            //   4. Google logo / Re-center button (always sits cleanly above the mic row)
-            val topMarginPx =
-                if (guidanceState != null) dpToPx(headerNominalHeightDp(), context) else 0
 
             if (guidanceState != null) {
                 constraintSet.clearAnchors(guidanceState.turnCard.id)
@@ -517,6 +398,184 @@ class AgenticNavigationLayoutDelegate(
                 )
             }
 
+            val bottomLogoAnchorId = prompt?.id ?: guidanceState?.etaCard?.id
+            constraintSet.clearAnchors(logoId)
+            constraintSet.connect(
+                logoId,
+                ConstraintSet.START,
+                ConstraintSet.PARENT_ID,
+                ConstraintSet.START,
+            )
+            if (bottomLogoAnchorId != null) {
+                constraintSet.connect(logoId, ConstraintSet.BOTTOM, bottomLogoAnchorId, ConstraintSet.TOP)
+            } else {
+                constraintSet.connect(
+                    logoId,
+                    ConstraintSet.BOTTOM,
+                    ConstraintSet.PARENT_ID,
+                    ConstraintSet.BOTTOM,
+                )
+            }
+
+            constraintSet.clearAnchors(answerId)
+            constraintSet.connect(answerId, ConstraintSet.START, halfGuidelineId, ConstraintSet.START)
+            constraintSet.connect(answerId, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
+            constraintSet.connect(
+                answerId,
+                ConstraintSet.TOP,
+                ConstraintSet.PARENT_ID,
+                ConstraintSet.TOP,
+                topMarginPx + micReservePx,
+            )
+            constraintSet.connect(
+                answerId,
+                ConstraintSet.BOTTOM,
+                ConstraintSet.PARENT_ID,
+                ConstraintSet.BOTTOM,
+            )
+            constraintSet.constrainWidth(answerId, ConstraintSet.MATCH_CONSTRAINT)
+            constraintSet.constrainHeight(answerId, ConstraintSet.MATCH_CONSTRAINT)
+            constraintSet.constrainDefaultHeight(answerId, ConstraintSet.MATCH_CONSTRAINT_WRAP)
+            constraintSet.setVerticalBias(answerId, 1.0f)
+
+            constraintSet.clearAnchors(buttonsContainerId)
+            constraintSet.connect(
+                buttonsContainerId,
+                ConstraintSet.TOP,
+                ConstraintSet.PARENT_ID,
+                ConstraintSet.TOP,
+                topMarginPx,
+            )
+            constraintSet.connect(buttonsContainerId, ConstraintSet.BOTTOM, answerId, ConstraintSet.TOP)
+            constraintSet.connect(
+                buttonsContainerId,
+                ConstraintSet.END,
+                ConstraintSet.PARENT_ID,
+                ConstraintSet.END,
+            )
+            constraintSet.constrainWidth(buttonsContainerId, ConstraintSet.WRAP_CONTENT)
+            constraintSet.constrainHeight(buttonsContainerId, ConstraintSet.MATCH_CONSTRAINT)
+            constraintSet.constrainDefaultHeight(
+                buttonsContainerId,
+                ConstraintSet.MATCH_CONSTRAINT_WRAP,
+            )
+            constraintSet.setVerticalBias(buttonsContainerId, 1.0f)
+
+            constraintSet.clearAnchors(micId)
+            constraintSet.connect(micId, ConstraintSet.START, halfGuidelineId, ConstraintSet.START)
+            constraintSet.connect(micId, ConstraintSet.END, buttonsContainerId, ConstraintSet.START)
+            constraintSet.connect(
+                micId,
+                ConstraintSet.TOP,
+                ConstraintSet.PARENT_ID,
+                ConstraintSet.TOP,
+                topMarginPx,
+            )
+            constraintSet.connect(micId, ConstraintSet.BOTTOM, answerId, ConstraintSet.TOP)
+            constraintSet.constrainWidth(micId, ConstraintSet.MATCH_CONSTRAINT)
+            constraintSet.constrainDefaultWidth(micId, ConstraintSet.MATCH_CONSTRAINT_WRAP)
+            constraintSet.setHorizontalBias(micId, 0.0f)
+            constraintSet.constrainHeight(micId, ConstraintSet.MATCH_CONSTRAINT)
+            constraintSet.constrainDefaultHeight(micId, ConstraintSet.MATCH_CONSTRAINT_WRAP)
+            constraintSet.setVerticalBias(micId, 1.0f)
+
+            constraintSet.clearAnchors(viewportId)
+            constraintSet.connect(
+                viewportId,
+                ConstraintSet.START,
+                if (guidanceState != null) halfGuidelineId else ConstraintSet.PARENT_ID,
+                ConstraintSet.START,
+            )
+            constraintSet.connect(
+                viewportId,
+                ConstraintSet.TOP,
+                ConstraintSet.PARENT_ID,
+                ConstraintSet.TOP,
+                topMarginPx,
+            )
+            constraintSet.connect(viewportId, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END)
+            constraintSet.connect(viewportId, ConstraintSet.BOTTOM, micId, ConstraintSet.TOP)
+            constraintSet.constrainWidth(viewportId, ConstraintSet.MATCH_CONSTRAINT)
+            constraintSet.constrainHeight(viewportId, ConstraintSet.MATCH_CONSTRAINT)
+        } else {
+            // Portrait (active guidance or navigation ready):
+            // Bottom stack (bottom to top):
+            //   1. ETA card / SDK prompt card (when active)
+            //   2. Google logo / Re-center button (always anchored directly above prompt/ETA/bottom)
+            //   3. Assistant companion answer card (when visible, height-capped below turn card)
+            //   4. Mic button + Transcript pill (above answer card, capped below turn card)
+            val topMarginPx =
+                if (guidanceState != null) {
+                    dpToPx(headerNominalHeightDp(), context)
+                } else {
+                    dpToPx(NAV_READY_TOP_BAR_HEIGHT_DP, context)
+                }
+
+            if (guidanceState != null) {
+                constraintSet.clearAnchors(guidanceState.turnCard.id)
+                constraintSet.connect(
+                    guidanceState.turnCard.id,
+                    ConstraintSet.TOP,
+                    ConstraintSet.PARENT_ID,
+                    ConstraintSet.TOP,
+                )
+                constraintSet.connect(
+                    guidanceState.turnCard.id,
+                    ConstraintSet.START,
+                    ConstraintSet.PARENT_ID,
+                    ConstraintSet.START,
+                )
+
+                constraintSet.clearAnchors(guidanceState.etaCard.id)
+                constraintSet.connect(
+                    guidanceState.etaCard.id,
+                    ConstraintSet.START,
+                    ConstraintSet.PARENT_ID,
+                    ConstraintSet.START,
+                )
+                constraintSet.connect(
+                    guidanceState.etaCard.id,
+                    ConstraintSet.BOTTOM,
+                    ConstraintSet.PARENT_ID,
+                    ConstraintSet.BOTTOM,
+                )
+            }
+
+            if (prompt != null) {
+                constraintSet.clearAnchors(prompt.id)
+                constraintSet.connect(
+                    prompt.id,
+                    ConstraintSet.START,
+                    ConstraintSet.PARENT_ID,
+                    ConstraintSet.START,
+                )
+                constraintSet.connect(
+                    prompt.id,
+                    ConstraintSet.BOTTOM,
+                    ConstraintSet.PARENT_ID,
+                    ConstraintSet.BOTTOM,
+                )
+            }
+
+            val bottomLogoAnchorId = prompt?.id ?: guidanceState?.etaCard?.id
+            constraintSet.clearAnchors(logoId)
+            constraintSet.connect(
+                logoId,
+                ConstraintSet.START,
+                ConstraintSet.PARENT_ID,
+                ConstraintSet.START,
+            )
+            if (bottomLogoAnchorId != null) {
+                constraintSet.connect(logoId, ConstraintSet.BOTTOM, bottomLogoAnchorId, ConstraintSet.TOP)
+            } else {
+                constraintSet.connect(
+                    logoId,
+                    ConstraintSet.BOTTOM,
+                    ConstraintSet.PARENT_ID,
+                    ConstraintSet.BOTTOM,
+                )
+            }
+
             constraintSet.clearAnchors(answerId)
             constraintSet.connect(
                 answerId,
@@ -530,28 +589,56 @@ class AgenticNavigationLayoutDelegate(
                 ConstraintSet.PARENT_ID,
                 ConstraintSet.END,
             )
-            when {
-                prompt != null ->
-                    constraintSet.connect(answerId, ConstraintSet.BOTTOM, prompt.id, ConstraintSet.TOP)
-
-                guidanceState != null ->
-                    constraintSet.connect(
-                        answerId,
-                        ConstraintSet.BOTTOM,
-                        guidanceState.etaCard.id,
-                        ConstraintSet.TOP,
-                    )
-
-                else ->
-                    constraintSet.connect(
-                        answerId,
-                        ConstraintSet.BOTTOM,
-                        ConstraintSet.PARENT_ID,
-                        ConstraintSet.BOTTOM,
-                    )
-            }
+            constraintSet.connect(
+                answerId,
+                ConstraintSet.TOP,
+                ConstraintSet.PARENT_ID,
+                ConstraintSet.TOP,
+                topMarginPx + micReservePx,
+            )
+            constraintSet.connect(answerId, ConstraintSet.BOTTOM, logoId, ConstraintSet.TOP)
             constraintSet.constrainWidth(answerId, ConstraintSet.MATCH_CONSTRAINT)
-            constraintSet.constrainHeight(answerId, ConstraintSet.WRAP_CONTENT)
+            constraintSet.constrainHeight(answerId, ConstraintSet.MATCH_CONSTRAINT)
+            constraintSet.constrainDefaultHeight(answerId, ConstraintSet.MATCH_CONSTRAINT_WRAP)
+            constraintSet.setVerticalBias(answerId, 1.0f)
+
+            constraintSet.clearAnchors(buttonsContainerId)
+            if (guidanceState != null) {
+                constraintSet.connect(
+                    buttonsContainerId,
+                    ConstraintSet.TOP,
+                    guidanceState.turnCard.id,
+                    ConstraintSet.BOTTOM,
+                    dpToPx(8, context),
+                )
+            } else {
+                constraintSet.connect(
+                    buttonsContainerId,
+                    ConstraintSet.TOP,
+                    ConstraintSet.PARENT_ID,
+                    ConstraintSet.TOP,
+                    topMarginPx,
+                )
+            }
+            constraintSet.connect(
+                buttonsContainerId,
+                ConstraintSet.BOTTOM,
+                answerId,
+                ConstraintSet.TOP,
+            )
+            constraintSet.connect(
+                buttonsContainerId,
+                ConstraintSet.END,
+                ConstraintSet.PARENT_ID,
+                ConstraintSet.END,
+            )
+            constraintSet.constrainWidth(buttonsContainerId, ConstraintSet.WRAP_CONTENT)
+            constraintSet.constrainHeight(buttonsContainerId, ConstraintSet.MATCH_CONSTRAINT)
+            constraintSet.constrainDefaultHeight(
+                buttonsContainerId,
+                ConstraintSet.MATCH_CONSTRAINT_WRAP,
+            )
+            constraintSet.setVerticalBias(buttonsContainerId, 1.0f)
 
             constraintSet.clearAnchors(micId)
             constraintSet.connect(
@@ -560,18 +647,21 @@ class AgenticNavigationLayoutDelegate(
                 ConstraintSet.PARENT_ID,
                 ConstraintSet.START,
             )
-            constraintSet.connect(micId, ConstraintSet.BOTTOM, answerId, ConstraintSet.TOP)
-            constraintSet.constrainWidth(micId, ConstraintSet.WRAP_CONTENT)
-            constraintSet.constrainHeight(micId, ConstraintSet.WRAP_CONTENT)
-
-            constraintSet.clearAnchors(logoId)
+            constraintSet.connect(micId, ConstraintSet.END, buttonsContainerId, ConstraintSet.START)
             constraintSet.connect(
-                logoId,
-                ConstraintSet.START,
+                micId,
+                ConstraintSet.TOP,
                 ConstraintSet.PARENT_ID,
-                ConstraintSet.START,
+                ConstraintSet.TOP,
+                topMarginPx,
             )
-            constraintSet.connect(logoId, ConstraintSet.BOTTOM, micId, ConstraintSet.TOP)
+            constraintSet.connect(micId, ConstraintSet.BOTTOM, answerId, ConstraintSet.TOP)
+            constraintSet.constrainWidth(micId, ConstraintSet.MATCH_CONSTRAINT)
+            constraintSet.constrainDefaultWidth(micId, ConstraintSet.MATCH_CONSTRAINT_WRAP)
+            constraintSet.setHorizontalBias(micId, 0.0f)
+            constraintSet.constrainHeight(micId, ConstraintSet.MATCH_CONSTRAINT)
+            constraintSet.constrainDefaultHeight(micId, ConstraintSet.MATCH_CONSTRAINT_WRAP)
+            constraintSet.setVerticalBias(micId, 1.0f)
 
             constraintSet.clearAnchors(viewportId)
             constraintSet.connect(
@@ -596,43 +686,6 @@ class AgenticNavigationLayoutDelegate(
             constraintSet.connect(viewportId, ConstraintSet.BOTTOM, answerId, ConstraintSet.TOP)
             constraintSet.constrainWidth(viewportId, ConstraintSet.MATCH_CONSTRAINT)
             constraintSet.constrainHeight(viewportId, ConstraintSet.MATCH_CONSTRAINT)
-
-            constraintSet.clearAnchors(buttonsContainerId)
-            if (guidanceState != null) {
-                constraintSet.connect(
-                    buttonsContainerId,
-                    ConstraintSet.TOP,
-                    guidanceState.turnCard.id,
-                    ConstraintSet.BOTTOM,
-                    dpToPx(8, context),
-                )
-            } else {
-                constraintSet.connect(
-                    buttonsContainerId,
-                    ConstraintSet.TOP,
-                    ConstraintSet.PARENT_ID,
-                    ConstraintSet.TOP,
-                )
-            }
-            constraintSet.connect(
-                buttonsContainerId,
-                ConstraintSet.BOTTOM,
-                answerId,
-                ConstraintSet.TOP,
-            )
-            constraintSet.connect(
-                buttonsContainerId,
-                ConstraintSet.END,
-                ConstraintSet.PARENT_ID,
-                ConstraintSet.END,
-            )
-            constraintSet.constrainWidth(buttonsContainerId, ConstraintSet.WRAP_CONTENT)
-            constraintSet.constrainHeight(buttonsContainerId, ConstraintSet.MATCH_CONSTRAINT)
-            constraintSet.constrainDefaultHeight(
-                buttonsContainerId,
-                ConstraintSet.MATCH_CONSTRAINT_WRAP,
-            )
-            constraintSet.setVerticalBias(buttonsContainerId, 1.0f)
         }
 
         constraintSet.applyTo(currentLayout)
@@ -662,4 +715,9 @@ class AgenticNavigationLayoutDelegate(
                 context.resources.displayMetrics,
             )
             .toInt()
+
+    companion object {
+        private const val MIC_ROW_RESERVED_HEIGHT_DP = 76
+        private const val NAV_READY_TOP_BAR_HEIGHT_DP = 64
+    }
 }

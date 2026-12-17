@@ -60,45 +60,25 @@
             android:textAllCaps="false" />
     </LinearLayout>
 
-    <!-- 1-tap expandable in-memory session transcript & Google Maps sources overlay -->
-    <androidx.constraintlayout.widget.ConstraintLayout
+    <!-- 1-tap opaque full-screen in-memory session transcript & Google Maps sources page -->
+    <FrameLayout
         android:id="@+id/agentic_transcript_overlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:background="@color/assistant_sheet_bg"
+        android:clickable="true"
         android:elevation="12dp"
+        android:focusable="true"
         android:visibility="gone">
-
-        <View
-            android:id="@+id/agentic_transcript_scrim"
-            android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:background="@color/assistant_sheet_scrim"
-            android:clickable="true"
-            android:focusable="true"
-            app:layout_constraintBottom_toBottomOf="parent"
-            app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toTopOf="parent" />
 
         <LinearLayout
             android:id="@+id/agentic_transcript_sheet"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="72dp"
-            android:background="@drawable/bg_assistant_transcript_sheet"
-            android:clickable="true"
-            android:elevation="16dp"
-            android:focusable="true"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
             android:orientation="vertical"
             android:paddingHorizontal="16dp"
-            android:paddingTop="12dp"
-            android:paddingBottom="16dp"
-            app:layout_constrainedHeight="true"
-            app:layout_constraintBottom_toBottomOf="parent"
-            app:layout_constraintEnd_toEndOf="parent"
-            app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toTopOf="parent"
-            app:layout_constraintVertical_bias="1.0">
+            android:paddingTop="16dp"
+            android:paddingBottom="16dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -160,7 +140,8 @@
             <ScrollView
                 android:id="@+id/agentic_transcript_scroll"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="0dp"
+                android:layout_weight="1"
                 android:fadeScrollbars="false"
                 android:overScrollMode="ifContentScrolls">
 
@@ -171,5 +152,5 @@
                     android:orientation="vertical" />
             </ScrollView>
         </LinearLayout>
-    </androidx.constraintlayout.widget.ConstraintLayout>
+    </FrameLayout>
 </FrameLayout>
