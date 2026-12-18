@@ -119,6 +119,7 @@ class AgenticNavActivity : AppCompatActivity() {
     private var arrivalListener: Navigator.ArrivalListener? = null
     private var pendingStopConfirmContinuation: CancellableContinuation<Boolean>? = null
     private var stopConfirmCountdownJob: Job? = null
+    private var simulatorRepinJob: Job? = null
     // In-memory-only session transcript (never persisted to disk, SharedPreferences, or Bundle).
     private val transcriptStore = AgentTranscriptStore()
     private var pendingTurnForBanner: AgentTranscriptTurn? = null
@@ -194,6 +195,7 @@ class AgenticNavActivity : AppCompatActivity() {
                 micControlView = micControlView,
                 answerCardView = answerFooterView,
                 stopConfirmOverlay = stopConfirmOverlay,
+                onActiveGuidanceExited = ::updateAssistantVisibility,
             )
         navView.setLayoutDelegate(layoutDelegate)
         navView.onCreate(savedInstanceState)
@@ -216,7 +218,7 @@ class AgenticNavActivity : AppCompatActivity() {
                     runOnUiThread { voiceController.syncGuidanceAudioSettings(mode, volume) }
                 },
                 onNavigationStopped = {
-                    runOnUiThread { updateAssistantVisibility() }
+                    runOnUiThread { resetDemoScreen() }
                 },
                 onPartnerAction = { action ->
                     if (action.tool == COMPLETE_TRIP_TOOL) {
@@ -362,6 +364,7 @@ class AgenticNavActivity : AppCompatActivity() {
     }
 
     private fun clearNavigationSession(nav: Navigator) {
+        clearGuidanceState()
         arrivalListener?.let { nav.removeArrivalListener(it) }
         arrivalListener = null
         nav.stopGuidance()
@@ -381,6 +384,7 @@ class AgenticNavActivity : AppCompatActivity() {
         // Teleport simulator to Mountain View and route to Googleplex (1600 Amphitheatre Pkwy)
         // using a single-stop LatLng waypoint (not Place ID, so waypointSide populates even for
         // non-US testers).
+        clearGuidanceState()
         nav.stopGuidance()
         nav.clearDestinations()
         nav.simulator?.resume()
@@ -430,6 +434,14 @@ class AgenticNavActivity : AppCompatActivity() {
     }
 
     private fun updateAssistantVisibility() {
+        if (
+            !::voiceController.isInitialized ||
+                isDestroyed ||
+                isFinishing ||
+                isChangingConfigurations
+        ) {
+            return
+        }
         val guidanceRunning = navigator?.isGuidanceRunning == true
         topControlsRow.visibility = if (guidanceRunning) View.GONE else View.VISIBLE
 
@@ -439,7 +451,6 @@ class AgenticNavActivity : AppCompatActivity() {
         syncMicControlVisibility()
 
         if (wasGuidanceRunning && !guidanceRunning) {
-            wasGuidanceRunning = false
             resetToInitialPosition()
         } else if (guidanceRunning) {
             wasGuidanceRunning = true
@@ -472,25 +483,48 @@ class AgenticNavActivity : AppCompatActivity() {
                 remainingMeters = remainingMeters,
             )
         ) {
-            resetDemoScreenAfterTripCompleted()
+            resetDemoScreen(stopGuidance = true)
         }
     }
 
-    private fun resetDemoScreenAfterTripCompleted() {
-        if (isDestroyed || isFinishing) return
-        navigator?.let { nav ->
-            nav.stopGuidance()
-            nav.clearDestinations()
-        }
+    private fun clearGuidanceState() {
+        simulatorRepinJob?.cancel()
+        simulatorRepinJob = null
         wasGuidanceRunning = false
         hasArrivedCurrentRoute = false
-        resetToInitialPosition()
+    }
+
+    private fun resetDemoScreen(stopGuidance: Boolean = false) {
+        if (isDestroyed || isFinishing) return
+        if (wasGuidanceRunning || stopGuidance) {
+            // Clear state before stopGuidance() so onActiveGuidanceExited does not reset twice.
+            clearGuidanceState()
+            if (stopGuidance) {
+                navigator?.let { nav ->
+                    nav.stopGuidance()
+                    nav.clearDestinations()
+                }
+            }
+            resetToInitialPosition()
+        }
         updateAssistantVisibility()
     }
 
     private fun resetToInitialPosition() {
-        navigator?.simulator?.resume()
-        navigator?.simulator?.setUserLocation(DEMO_ORIGIN_MV)
+        clearGuidanceState()
+        // unsetUserLocation() ends the active route simulation; setUserLocation() alone is ignored
+        // while route playback runs. Delay the re-pin because NavSDK clears its stopped runner
+        // asynchronously, so an immediate setUserLocation() can be dropped.
+        navigator?.simulator?.let { simulator ->
+            simulator.unsetUserLocation()
+            simulatorRepinJob =
+                lifecycleScope.launch {
+                    delay(SIMULATOR_REPIN_DELAY_MILLIS)
+                    if (!isFinishing && navigator?.isGuidanceRunning != true) {
+                        navigator?.simulator?.setUserLocation(DEMO_ORIGIN_MV)
+                    }
+                }
+        }
         showInitialPositionOnMap(animate = true)
     }
 
@@ -972,6 +1006,7 @@ class AgenticNavActivity : AppCompatActivity() {
         private const val COMPLETE_TRIP_TOOL = "completeTrip"
         internal const val COMPLETE_TRIP_RESET_DISTANCE_METERS = 100
         private const val GUIDANCE_POLL_INTERVAL_MILLIS = 5_000L
+        private const val SIMULATOR_REPIN_DELAY_MILLIS = 250L
 
         internal fun shouldResetDemoOnTripCompleted(
             hasArrived: Boolean,

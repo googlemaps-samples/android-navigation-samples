@@ -465,4 +465,30 @@ class AgenticNavigationLayoutAndGuardTest {
                 overlay.isFocusable
         )
     }
+
+    @Test
+    fun onLeaveActiveGuidance_invokesExitCallback() {
+        val micView = View(activity).apply { id = View.generateViewId() }
+        val answerView = View(activity).apply { id = View.generateViewId() }
+        val stopConfirmView = View(activity).apply { id = View.generateViewId() }
+        var exitCount = 0
+        val delegate =
+            AgenticNavigationLayoutDelegate(
+                micControlView = micView,
+                answerCardView = answerView,
+                stopConfirmOverlay = stopConfirmView,
+                onActiveGuidanceExited = { exitCount++ },
+            )
+
+        val parent = FakeNavigationUiParent(activity)
+        val readyState = FakeNavigationReadyUiState(activity, wideMode = false)
+        val activeState = FakeActiveGuidanceUiState(activity, readyState, wideMode = false)
+
+        delegate.onEnterNavigationReady(parent, readyState)
+        delegate.onEnterActiveGuidance(parent, readyState, activeState)
+        assertGeo(exitCount == 0)
+
+        delegate.onLeaveActiveGuidance(parent, activeState, readyState)
+        assertGeo(exitCount == 1)
+    }
 }
