@@ -102,7 +102,6 @@ class AgenticNavActivity : AppCompatActivity() {
     private lateinit var stopConfirmAcceptButton: Button
     private lateinit var layoutDelegate: AgenticNavigationLayoutDelegate
     private lateinit var transcriptOverlay: View
-    private lateinit var transcriptScrim: View
     private lateinit var transcriptCloseButton: TextView
     private lateinit var transcriptDisclosureView: TextView
     private lateinit var transcriptEmptyView: TextView
@@ -160,7 +159,6 @@ class AgenticNavActivity : AppCompatActivity() {
         serverStatusView = findViewById(R.id.agentic_server_status)
         startDemoRouteButton = findViewById(R.id.agentic_start_demo_route)
         transcriptOverlay = findViewById(R.id.agentic_transcript_overlay)
-        transcriptScrim = findViewById(R.id.agentic_transcript_scrim)
         transcriptCloseButton = findViewById(R.id.agentic_transcript_close_button)
         transcriptDisclosureView = findViewById(R.id.agentic_transcript_disclosure)
         transcriptEmptyView = findViewById(R.id.agentic_transcript_empty)
@@ -222,7 +220,7 @@ class AgenticNavActivity : AppCompatActivity() {
                 },
                 onPartnerAction = { action ->
                     if (action.tool == COMPLETE_TRIP_TOOL) {
-                        runOnUiThread { resetDemoScreenAfterTripCompleted() }
+                        runOnUiThread { handleTripCompletedPartnerAction() }
                     }
                 },
             )
@@ -288,7 +286,6 @@ class AgenticNavActivity : AppCompatActivity() {
         dismissBannerButton.setOnClickListener { hideCompanionCard() }
         openTranscriptButton.setOnClickListener { openTranscriptOverlay() }
         transcriptPillButton.setOnClickListener { openTranscriptOverlay() }
-        transcriptScrim.setOnClickListener { closeTranscriptOverlay() }
         transcriptCloseButton.setOnClickListener { closeTranscriptOverlay() }
         stopConfirmOverlay.setOnClickListener { resolveStopNavigationConfirmation(false) }
         stopConfirmCard.setOnClickListener {
@@ -301,6 +298,11 @@ class AgenticNavActivity : AppCompatActivity() {
             if (sourceCount > 0) {
                 compactSourcesExpanded = !compactSourcesExpanded
                 updateCompactSourcesExpansion(sourceCount)
+            }
+        }
+        topControlsRow.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+            if (view.height > 0) {
+                layoutDelegate.setNavReadyTopBarHeightPx(view.height)
             }
         }
         updateAssistantVisibility()
@@ -460,6 +462,20 @@ class AgenticNavActivity : AppCompatActivity() {
         updateTranscriptEntryPoints()
     }
 
+    private fun handleTripCompletedPartnerAction() {
+        val nav = navigator
+        val remainingMeters = nav?.currentTimeAndDistance?.meters
+        if (
+            shouldResetDemoOnTripCompleted(
+                hasArrived = hasArrivedCurrentRoute,
+                isGuidanceRunning = nav?.isGuidanceRunning == true,
+                remainingMeters = remainingMeters,
+            )
+        ) {
+            resetDemoScreenAfterTripCompleted()
+        }
+    }
+
     private fun resetDemoScreenAfterTripCompleted() {
         if (isDestroyed || isFinishing) return
         navigator?.let { nav ->
@@ -603,6 +619,7 @@ class AgenticNavActivity : AppCompatActivity() {
                 return@withContext false
             }
             resolveStopNavigationConfirmation(false)
+            closeTranscriptOverlay()
             suspendCancellableCoroutine { continuation ->
                 pendingStopConfirmContinuation = continuation
                 stopConfirmCancelButton.text =
@@ -861,7 +878,7 @@ class AgenticNavActivity : AppCompatActivity() {
             )
             transcriptSheet.setPadding(
                 sheetLeft + cutout.left,
-                sheetTop,
+                sheetTop + cutout.top,
                 sheetRight + cutout.right,
                 sheetBottom + cutout.bottom,
             )
@@ -953,7 +970,18 @@ class AgenticNavActivity : AppCompatActivity() {
         const val EXTRA_QUERY = "query"
 
         private const val COMPLETE_TRIP_TOOL = "completeTrip"
+        internal const val COMPLETE_TRIP_RESET_DISTANCE_METERS = 100
         private const val GUIDANCE_POLL_INTERVAL_MILLIS = 5_000L
+
+        internal fun shouldResetDemoOnTripCompleted(
+            hasArrived: Boolean,
+            isGuidanceRunning: Boolean,
+            remainingMeters: Int?,
+        ): Boolean {
+            if (hasArrived) return true
+            if (!isGuidanceRunning) return false
+            return remainingMeters != null && remainingMeters <= COMPLETE_TRIP_RESET_DISTANCE_METERS
+        }
         private const val STOP_CONFIRM_TIMEOUT_SECONDS = 8
         private const val INITIAL_CAMERA_ZOOM = 15f
         // Mountain View demo route -> Googleplex (1600 Amphitheatre Pkwy, Mountain View).
