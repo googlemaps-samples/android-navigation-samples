@@ -15,12 +15,14 @@
  */
 
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.powerassert.gradle.PowerAssertCompilationFilter
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.power.assert)
+    alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.maps.secrets)
 }
 
@@ -52,6 +54,24 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"
+
+        val agentProps = Properties()
+        listOf(
+            rootProject.file("local.defaults.properties"),
+            rootProject.file("local.properties"),
+            rootProject.file("secrets.properties"),
+        ).forEach { propFile ->
+            if (propFile.isFile) {
+                propFile.inputStream().use { agentProps.load(it) }
+            }
+        }
+        fun escapeForBuildConfig(value: String): String =
+            value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+        val agentServerUrl =
+            agentProps.getProperty("AGENT_SERVER_URL")?.trim().orEmpty()
+                .ifEmpty { "http://10.0.2.2:8080" }
+        buildConfigField("String", "AGENT_SERVER_URL", "\"${escapeForBuildConfig(agentServerUrl)}\"")
         manifestPlaceholders["MAPS_API_KEY"] = "DEFAULT_API_KEY"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -131,6 +151,7 @@ dependencies {
     implementation(libs.androidx.legacy.support.v4)
     implementation(libs.androidx.lifecycle.common.java8)
     implementation(libs.androidx.lifecycle.process)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.mediarouter)
     implementation(libs.androidx.preference)
     implementation(libs.androidx.recyclerview)
@@ -157,6 +178,8 @@ dependencies {
     }
 
     implementation(libs.kotlin.stdlib)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.guava)
 
     coreLibraryDesugaring(libs.desugar.jdk.libs)
@@ -185,6 +208,12 @@ dependencies {
     androidTestImplementation(libs.maps.testing.visual)
 }
 
+// Required: exclude the Google Play services Maps SDK from all transitive configurations in :app
+// so there aren't duplicate copies of the Maps SDK (Navigation SDK bundles its own).
+configurations.all {
+    exclude(group = "com.google.android.gms", module = "play-services-maps")
+}
+
 secrets {
     // To add your Maps API key to this project:
     // 1. Create a secrets.properties file in the root project directory
@@ -192,6 +221,18 @@ secrets {
     //        MAPS_API_KEY=YOUR_API_KEY
     propertiesFileName = "secrets.properties"
     defaultPropertiesFileName = "local.defaults.properties"
+    // AGENT_SERVER_URL is handled explicitly in defaultConfig above;
+    // server-only Gemini keys/settings are ignored so they can never leak into :app's BuildConfig.
+    ignoreList.addAll(
+        listOf(
+            "AGENT_SERVER_URL",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GEMINI_MODEL",
+            "GEMINI_API_VERSION",
+            "ENABLE_MAPS_GROUNDING",
+        )
+    )
 }
 
 tasks.register("installAndLaunch") {

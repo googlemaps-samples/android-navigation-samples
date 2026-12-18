@@ -19,6 +19,18 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- Required on Android 11+ (API 30+) to query speech recognition and TTS services. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 
     <application
         android:name=".NavigationSampleApplication"
@@ -57,6 +69,11 @@
         <activity
             android:name="com.example.navigationapidemo.SwappingMapAndNavActivity"
             android:exported="false"/>
+        <activity
+            android:name="com.example.navigationapidemo.agentic.AgenticNavActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection|keyboard"
+            android:exported="false"
+            android:theme="@style/AgenticNavTheme"/>
         <activity android:name="com.example.navigationapidemo.SplashScreenActivity"
             android:exported="true">
             <intent-filter>

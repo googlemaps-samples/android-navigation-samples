@@ -23,6 +23,7 @@ import android.widget.ListView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.example.navigationapidemo.agentic.AgenticNavActivity
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,9 +32,9 @@ import org.junit.runner.RunWith
  * Connected-device instrumentation smoke tests for the `navigation-sample` application.
  *
  * Sitting near the top of the testing pyramid, this compact suite verifies that:
- * 1. All 6 navigation sample activities are properly declared in `AndroidManifest.xml` and
+ * 1. All 7 navigation sample activities are properly declared in `AndroidManifest.xml` and
  *    resolvable by the Android `PackageManager` on a real device or emulator.
- * 2. The launcher (`MainActivity`) inflates its layout and populates the chooser list with all 3
+ * 2. The launcher (`MainActivity`) inflates its layout and populates the chooser list with all 4
  *    navigation demo entries cleanly without crashing.
  */
 @RunWith(AndroidJUnit4::class)
@@ -54,6 +55,7 @@ class NavigationSampleSmokeTest {
         NavViewActivity::class.java.name,
         NavFragmentActivity::class.java.name,
         SwappingMapAndNavActivity::class.java.name,
+        AgenticNavActivity::class.java.name,
         PlacePickerActivity::class.java.name,
       )
   }
@@ -65,10 +67,11 @@ class NavigationSampleSmokeTest {
         val listView = activity.findViewById<ListView>(R.id.list_view)
         assertThat(listView).isNotNull()
         assertThat(listView.visibility).isEqualTo(View.VISIBLE)
-        assertThat(listView.adapter.count).isEqualTo(3)
+        assertThat(listView.adapter.count).isEqualTo(4)
         assertThat(listView.adapter.getItem(0)).isEqualTo("NavViewActivity")
         assertThat(listView.adapter.getItem(1)).isEqualTo("NavFragmentActivity")
         assertThat(listView.adapter.getItem(2)).isEqualTo("SwappingMapAndNavActivity")
+        assertThat(listView.adapter.getItem(3)).isEqualTo("AgenticNavActivity")
       }
     }
   }
