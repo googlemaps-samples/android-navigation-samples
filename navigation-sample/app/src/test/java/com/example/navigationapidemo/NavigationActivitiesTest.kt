@@ -31,6 +31,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ApplicationProvider
 import com.example.navigationapidemo.EdgeToEdgeUtil.EdgeToEdgeMarginConfig
+import com.example.navigationapidemo.agentic.AgenticNavActivity
 import com.example.navtesting.NavMapsRobolectricTest
 import com.example.navtesting.NavShadowNavigationApi
 import com.example.navtesting.NavShadowNavigationFragment
@@ -161,13 +162,14 @@ class NavigationActivitiesTest : NavMapsRobolectricTest() {
   fun mainActivity_populatesDemoListAndLaunchesSelectedDemoActivity() {
     val activity = Robolectric.buildActivity(MainActivity::class.java).create().start().resume().get()
     val listView = activity.findViewById<ListView>(R.id.list_view)
-    assertGeo(listView.adapter.count == 3)
+    assertGeo(listView.adapter.count == 4)
 
     val expectedActivities =
       mapOf(
         "NavViewActivity" to NavViewActivity::class.java.name,
         "NavFragmentActivity" to NavFragmentActivity::class.java.name,
         "SwappingMapAndNavActivity" to SwappingMapAndNavActivity::class.java.name,
+        "AgenticNavActivity" to AgenticNavActivity::class.java.name,
       )
 
     for (i in 0 until listView.adapter.count) {
