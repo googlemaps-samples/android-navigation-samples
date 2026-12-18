@@ -56,6 +56,7 @@ class AgenticNavigationLayoutDelegate(
     private val micControlView: View,
     private val answerCardView: View,
     private val stopConfirmOverlay: View,
+    private val onActiveGuidanceExited: () -> Unit = {},
 ) : NavigationLayoutDelegate() {
 
     private val layoutId = View.generateViewId()
@@ -210,6 +211,7 @@ class AgenticNavigationLayoutDelegate(
         addNavButtons(currentButtonsContainer, newState.navigationReadyButtons)
 
         applyCurrentConstraints(navigationUiParent.viewContext)
+        onActiveGuidanceExited()
     }
 
     override fun onShowPrompt(navigationUiParent: NavigationUiParent, newPrompt: View) {
