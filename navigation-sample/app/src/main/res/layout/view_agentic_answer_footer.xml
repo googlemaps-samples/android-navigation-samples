@@ -14,9 +14,9 @@
  See the License for the specific language governing permissions and
  limitations under the License.
 -->
-<!-- Placed inside AgenticNavigationLayoutDelegate in the end half in wide mode, and height-capped
-     above UiState.googleLogo below the turn card in portrait, keeping attribution anchored at the
-     bottom-start corner. -->
+<!-- Placed inside AgenticNavigationLayoutDelegate in the end half (height-capped beside the
+     side buttons) in wide mode, and height-capped above the ETA / prompt card in portrait with
+     UiState.googleLogo anchored directly above it. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"

@@ -14,8 +14,8 @@
  See the License for the specific language governing permissions and
  limitations under the License.
 -->
-<!-- Placed inside AgenticNavigationLayoutDelegate above the companion reply card (in the end half
-     in wide mode, and height-capped above UiState.googleLogo below the turn card in portrait). -->
+<!-- Placed inside AgenticNavigationLayoutDelegate as a compact floating control: in the end
+     half above the companion reply card in wide mode, and above UiState.googleLogo in portrait. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/agentic_mic_control_container"

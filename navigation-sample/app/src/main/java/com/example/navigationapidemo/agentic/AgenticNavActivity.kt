@@ -300,6 +300,11 @@ class AgenticNavActivity : AppCompatActivity() {
                 updateCompactSourcesExpansion(sourceCount)
             }
         }
+        topControlsRow.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+            if (view.height > 0) {
+                layoutDelegate.setNavReadyTopBarHeightPx(view.height)
+            }
+        }
         updateAssistantVisibility()
     }
 
