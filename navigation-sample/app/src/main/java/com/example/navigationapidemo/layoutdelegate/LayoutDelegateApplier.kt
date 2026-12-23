@@ -19,22 +19,11 @@ package com.example.navigationapidemo.layoutdelegate
 import android.content.Intent
 import androidx.annotation.MainThread
 import androidx.annotation.VisibleForTesting
-import com.google.android.libraries.navigation.NavigationFragment
 import com.google.android.libraries.navigation.NavigationView
 import com.google.android.libraries.navigation.layoutcustomization.NavigationLayoutDelegate
 
 /** Applier for layout delegates in the navigation sample application. */
 object LayoutDelegateApplier {
-
-  /** Applies the appropriate layout delegate to the given [NavigationFragment]. */
-  @MainThread
-  @JvmStatic
-  fun applyLayoutDelegate(type: LayoutDelegateType?, fragment: NavigationFragment?) {
-    if (type == null || fragment == null) {
-      return
-    }
-    applyLayoutDelegateToConsumer(type, fragment::setLayoutDelegate)
-  }
 
   /** Applies the appropriate layout delegate to the given [NavigationView]. */
   @MainThread
@@ -69,18 +58,6 @@ object LayoutDelegateApplier {
       LayoutDelegateType.BOTTOM_SHEET_LANDSCAPE_KT ->
         applier(BottomSheetLandscapeLayoutDelegateKt())
       LayoutDelegateType.NONE -> {}
-    }
-  }
-
-  /**
-   * Extracts the layout delegate type from the intent and applies it to the given
-   * [NavigationFragment].
-   */
-  @MainThread
-  @JvmStatic
-  fun applyLayoutDelegateFromIntent(intent: Intent?, fragment: NavigationFragment?) {
-    if (intent != null && fragment != null) {
-      applyLayoutDelegate(LayoutDelegateType.IntentHelper.fromIntent(intent), fragment)
     }
   }
 

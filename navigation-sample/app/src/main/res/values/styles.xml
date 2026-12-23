@@ -31,4 +31,5 @@
         <item name="colorAccent">@color/colorAccent</item>
     </style>
 
+    <style name="PickupReproTheme" parent="Theme.MaterialComponents.DayNight.NoActionBar" />
 </resources>
