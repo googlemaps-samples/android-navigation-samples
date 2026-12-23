@@ -42,6 +42,8 @@ powerAssert {
 android {
     namespace = "com.example.navigationapidemo"
     compileSdk = 37
+    // android-maps-utils 8.1.0 requires compiling against Android API 37.1 or later.
+    compileSdkMinor = 1
 
     buildFeatures {
         buildConfig = true

@@ -18,8 +18,8 @@
 
 plugins {
     alias(libs.plugins.android.application) apply false
-    // Required on the root classpath so AGP 9.2's built-in Kotlin support uses Kotlin 2.4.21
-    // (which can read Kotlin 2.4 metadata in Places SDK 6.0.2) instead of AGP's bundled Kotlin 2.2.10.
+    // Required on the root classpath so AGP's built-in Kotlin support uses the catalog Kotlin
+    // version (which can read the Kotlin metadata in Places SDK 6.1.0) instead of AGP's bundled Kotlin.
     alias(libs.plugins.kotlin.android) apply false
     alias(libs.plugins.kotlin.jvm) apply false
     alias(libs.plugins.kotlin.serialization) apply false
